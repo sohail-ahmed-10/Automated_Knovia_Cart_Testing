@@ -1,0 +1,34 @@
+# Run data: scraped shop catalogs, conversations and evaluator results.
+# Other companies' data, internal testing only, and it grows with every run: never commit.
+data/
+
+# Node (dashboard)
+node_modules/
+dist/
+*.tsbuildinfo
+.vite/
+
+# Python (runner, server)
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Playwright
+test-results/
+playwright-report/
+playwright/.cache/
+
+# Local settings and secrets
+.env
+.env.*
+!.env.example
+
+# Editors / OS
+.vscode/*
+!.vscode/extensions.json
+.idea/
+Thumbs.db
+.DS_Store

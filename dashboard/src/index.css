@@ -1,0 +1,109 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Inter", "Hiragino Sans", "Noto Sans JP", "Yu Gothic UI", system-ui, sans-serif;
+  --color-brand-50: #eef3ff;
+  --color-brand-100: #dbe5ff;
+  --color-brand-200: #bccdff;
+  --color-brand-500: #3d68f0;
+  --color-brand-600: #2f5bea;
+  --color-brand-700: #2547c4;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  @apply bg-slate-50 text-slate-800 antialiased;
+}
+
+/* ---- Evaluation pipeline page: motion ------------------------------------------ */
+
+/* New content (log lines, result tiles, the turn detail) slides up into place. */
+@keyframes kc-fade-up {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.kc-fade-up {
+  animation: kc-fade-up 0.35s ease-out both;
+}
+
+/* A stage or turn that just finished: its badge pops once. */
+@keyframes kc-pop {
+  0% { transform: scale(0.6); opacity: 0; }
+  60% { transform: scale(1.15); opacity: 1; }
+  100% { transform: scale(1); }
+}
+.kc-pop {
+  animation: kc-pop 0.4s cubic-bezier(0.34, 1.56, 0.64, 1) both;
+}
+
+/* The running stage breathes: a soft brand halo that grows and fades. Tailwind's ring is
+   a box-shadow too, so the 2px brand ring is part of every frame instead of being lost. */
+@keyframes kc-pulse-ring {
+  0% { box-shadow: 0 0 0 2px var(--color-brand-500), 0 0 0 2px rgb(61 104 240 / 0.35); }
+  70% { box-shadow: 0 0 0 2px var(--color-brand-500), 0 0 0 11px rgb(61 104 240 / 0); }
+  100% { box-shadow: 0 0 0 2px var(--color-brand-500), 0 0 0 2px rgb(61 104 240 / 0); }
+}
+.kc-pulse-ring {
+  animation: kc-pulse-ring 1.8s ease-out infinite;
+}
+
+/* The connector into the running stage: dashes flow toward it. */
+@keyframes kc-flow {
+  to { background-position: 16px 0; }
+}
+.kc-flow {
+  background-image: linear-gradient(90deg, currentColor 50%, transparent 50%);
+  background-size: 8px 2px;
+  background-repeat: repeat-x;
+  animation: kc-flow 0.6s linear infinite;
+}
+
+/* Progress bar while a run is going: a light sweep across the filled part. */
+@keyframes kc-shimmer {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(100%); }
+}
+.kc-shimmer::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, transparent, rgb(255 255 255 / 0.55), transparent);
+  animation: kc-shimmer 1.4s ease-in-out infinite;
+}
+
+/* Verdict bar segments grow from the left when the results arrive. */
+@keyframes kc-grow-x {
+  from { transform: scaleX(0); }
+  to { transform: scaleX(1); }
+}
+.kc-grow-x {
+  transform-origin: left center;
+  animation: kc-grow-x 0.6s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* Dropdown panel. */
+@keyframes kc-menu-in {
+  from { opacity: 0; transform: translateY(-4px) scale(0.98); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+.kc-menu-in {
+  transform-origin: top center;
+  animation: kc-menu-in 0.14s ease-out both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .kc-fade-up,
+  .kc-pop,
+  .kc-pulse-ring,
+  .kc-flow,
+  .kc-grow-x,
+  .kc-menu-in,
+  .kc-shimmer::after {
+    animation: none;
+  }
+}
