@@ -1,5 +1,6 @@
 """Stands in for `python -m runner` in the server tests: prints the runner's log lines and
-writes run.json and summary.json like it. FAKE_RUNNER_MODE=fail_evaluate fails stage 5."""
+writes run.json and summary.json like it. FAKE_RUNNER_MODE=fail_evaluate fails stage 5;
+FAKE_RUNNER_MODE=rate_limit has turn 2 refused by a rate limit."""
 
 import json
 import os
@@ -35,6 +36,13 @@ say(f"run {dataset}/{run_dir.name}: {turns} of 3 turns, from stage 'chat'")
 say("stage chat: started")
 for n in range(1, turns + 1):
     say(f"turn {n}/{turns} (qa turn {n}): q{n}")
+    if mode == "rate_limit" and n == 2:
+        # As chat_run.py: the refusal is timed, recorded, then the run slows down and cools down.
+        record["turns"][n - 1].update(status="rate_limited", seconds=0.9)
+        say("  refused by a rate limit; the answer was not tested")
+        say("  slowing down to at most 3 lines per minute for the rest of the run")
+        say("  cooling down 0 s before the next line")
+        continue
     say("  answered in 2.5 s")
     record["turns"][n - 1].update(status="answered", seconds=2.5)
 stages["chat"].update(status="done", started_at="2026-12-09T12:00:01+06:00",
@@ -49,8 +57,15 @@ if mode == "fail_evaluate":
     say("stage evaluate: failed: no evaluator address: set KC_EVALUATOR_URL")
     say("FAILED: stage 'evaluate' failed")
     sys.exit(1)
+say(f"uploaded conversation.json: upload 6ad1999b4ff6, {turns} turns (export format)")
+say("evaluation a104f7c5c31d started")
+say("  evaluator: running 15% Loading NLI model")
+say(f"  evaluator: running 36% LLM judge graded 1/{turns} turns")
+say(f"  evaluator: running 79% Scored {turns}/{turns} turns")
+say("  evaluator: completed 100% ")
 stages["evaluate"].update(status="done")
 (run_dir / "evaluation_report.pdf").write_bytes(b"%PDF-1.4")
+say("saved evaluation.json, evaluation.csv, evaluation_report.pdf")
 say("stage evaluate: done")
 say("stage report: started")
 stages["report"].update(status="done")

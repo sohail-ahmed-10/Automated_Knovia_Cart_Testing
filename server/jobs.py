@@ -8,8 +8,11 @@ Shops run one at a time: the chat app has one active catalog, and loading the ne
 replaces it. A failed shop is recorded and the job goes on with the next URL.
 
 The dashboard polls Job.to_dict(). While the runner works, its output is followed line by line
-(turn progress, stage changes); run.json and summary.json are read once it has finished, since
-reading run.json while the runner replaces it can make that replace fail on Windows.
+(turn progress and how each turn ended, rate-limit cool-downs, stage changes). At the start of
+each turn the finished turns are also read from run.json, the runner's own record, so a turn
+the log lines missed still gets its real state. That read happens just after the runner saved
+run.json (it saves before logging the turn) and is a single quick read; the runner retries its
+save if Windows reports the file busy. summary.json is read once the runner has finished.
 """
 
 from __future__ import annotations
@@ -17,6 +20,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import threading
@@ -61,14 +65,17 @@ class ShopRun:
         self.dataset = steps.dataset_name(self.store)
         self.status = "queued"          # queued, running, done, failed, stopped, skipped
         self.error: str | None = None
+        #: stages["evaluate"]["progress"] is filled while the evaluator works (_RunnerOutput).
         self.stages = {s: {"status": "pending", "started": None, "finished": None, "note": None,
-                           "error": None} for s in STAGES}
+                           "error": None, "progress": None} for s in STAGES}
         self.log: list[dict[str, Any]] = []
         self.files: dict[str, str] = {}     # label -> path relative to data/
         self.facts: dict[str, Any] = {}
         self.run_id: str | None = None
         self.turns: list[dict[str, Any]] = []
         self.result: dict[str, Any] | None = None
+        #: The chat is paused after a rate limit: {"reason", "until", "seconds", "limit"}.
+        self.pause: dict[str, Any] | None = None
         self.proc: subprocess.Popen | None = None
 
     def add_log(self, stage: str, text: str, tone: str = "info") -> None:
@@ -80,6 +87,7 @@ class ShopRun:
             "url": self.url, "store": self.store, "dataset": self.dataset, "status": self.status,
             "error": self.error, "stages": self.stages, "log": self.log, "files": self.files,
             "facts": self.facts, "run_id": self.run_id, "turns": self.turns, "result": self.result,
+            "pause": self.pause,
         }
 
 
@@ -250,11 +258,13 @@ class Pipeline:
                                 stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace",
                                 creationflags=flags)
         shop.proc = proc
-        follower = _RunnerOutput(shop)
+        run_dir = self._run_dir
+        follower = _RunnerOutput(shop, run_json=lambda: (d / "run.json") if (d := run_dir(shop)) else None)
         for line in proc.stdout:
             follower.line(line.rstrip())
         code = proc.wait()
         shop.proc = None
+        shop.pause = None
 
         self._read_run_files(shop)
         if job.stop_requested:
@@ -285,11 +295,8 @@ class Pipeline:
                 shop.stages[sid].update(status=src["status"], error=src.get("error"),
                                         started=_ts(src.get("started_at")) or shop.stages[sid]["started"],
                                         finished=_ts(src.get("finished_at")))
+        _apply_turns(shop.turns, record.get("turns", []))
         by_number = {t["number"]: t for t in shop.turns}
-        for t in record.get("turns", []):
-            row = by_number.get(t["number"])
-            if row:
-                row.update(status=t.get("status"), seconds=t.get("seconds"))
         summary_path = run_dir / "summary.json"
         if summary_path.is_file():
             summary = json.loads(summary_path.read_text(encoding="utf-8"))
@@ -322,20 +329,111 @@ class Pipeline:
                 shop.stages[sid].update(status="stopped", finished=_now())
 
 
+#: The evaluator's work, in order, as the dashboard shows it (stages.evaluate.progress.phase).
+EVAL_PHASES = ("upload", "model", "judge", "score", "export")
+
+
+def _eval_phase(message: str, state: str) -> tuple[str | None, int | None, int | None]:
+    """The phase an evaluator status message belongs to, with its "k/n turns" count.
+    Unknown messages give None: the phase stays where it was."""
+    if m := re.search(r"LLM judge graded (\d+)/(\d+)", message):
+        return "judge", int(m.group(1)), int(m.group(2))
+    if m := re.search(r"Scored (\d+)/(\d+)", message):
+        return "score", int(m.group(1)), int(m.group(2))
+    if state == "completed":
+        return "export", None, None
+    if re.search(r"\bload", message, re.IGNORECASE) or state == "queued":
+        return "model", None, None
+    return None, None, None
+
+
+#: How a turn can end, as the runner records it in run.json (TurnRecord.status).
+FINISHED_TURN = ("answered", "rate_limited", "timeout", "failed")
+
+
+def _apply_turns(rows: list[dict[str, Any]], recorded: list[dict[str, Any]], finished_only: bool = False) -> None:
+    """Copies turn states from run.json into the dashboard's turns. Seconds are kept for
+    answered turns only: a refusal's or a timeout's time is not an answer time."""
+    by_number = {t["number"]: t for t in rows}
+    for t in recorded:
+        row = by_number.get(t.get("number"))
+        status = t.get("status")
+        if not row or (finished_only and status not in FINISHED_TURN):
+            continue
+        row.update(status=status, seconds=t.get("seconds") if status == "answered" else None)
+
+
 class _RunnerOutput:
-    """Follows the runner's log lines: run id, stage changes and turn progress."""
+    """Follows the runner's log lines: run id, stage changes, turn progress, how each turn
+    ended and rate-limit cool-downs. The lines are the ones runner/stages/chat_run.py logs."""
 
     RUN = re.compile(r"^run [^/\s]+/(\S+): ")
     STAGE = re.compile(r"^stage (chat|evaluate|report): (started|done|failed: (.*)|skipped.*)$")
     TURN = re.compile(r"^turn \d+/\d+ \(qa turn (\d+)\):")
     ANSWERED = re.compile(r"^\s+answered in ([\d.]+) s")
-    ERROR = re.compile(r"^(stage \w+: failed|FAILED|error:|Traceback)")
+    #: The turn ended without a tested answer (the runner's _turn_failed messages).
+    TURN_ENDED = (
+        (re.compile(r"^\s+refused by a rate limit"), "rate_limited"),
+        (re.compile(r"^\s+no answer within "), "timeout"),
+        (re.compile(r"^\s+the line was not sent"), "failed"),
+    )
+    #: The pace in lines per minute: "waited 4 s (at most 4 lines per minute)", "slowing down to at most 3 ...".
+    SLOWER = re.compile(r"^\s+(?:slowing down to|waited [\d.]+ s \() ?at most (\d+) lines? per minute")
+    COOLDOWN = re.compile(r"^\s+cooling down ([\d.]+) s before the next line")
+    #: Stage 6 (runner/stages/evaluate.py): upload, evaluator run id, status every poll, files saved.
+    EV_UPLOADED = re.compile(r"^uploaded \S+: upload (\S+), (\d+) turns")
+    EV_STARTED = re.compile(r"^evaluation (\S+) started")
+    EV_STATUS = re.compile(r"^\s+evaluator: (\w+) (\d+)% ?(.*)$")
+    EV_SAVED = re.compile(r"^saved evaluation")
+    ERROR =re.compile(r"^(stage \w+: failed|FAILED|error:|Traceback)")
 
-    def __init__(self, shop: ShopRun) -> None:
+    def __init__(self, shop: ShopRun, run_json=None) -> None:
         self.shop = shop
+        self.run_json = run_json or (lambda: None)
         self.stage = "chat"
         self.turn: dict[str, Any] | None = None
+        self.limit: int | None = None
         self.last = ""
+
+    def _sync_finished_turns(self) -> None:
+        """Finished turns from run.json: the runner's record wins over what the log said."""
+        path = self.run_json()
+        try:
+            record = json.loads(path.read_bytes()) if path else None
+        except (OSError, ValueError):
+            return  # being replaced right now, or not written yet: the next turn tries again
+        if record:
+            _apply_turns(self.shop.turns, record.get("turns", []), finished_only=True)
+
+    def _eval_progress(self, text: str) -> bool:
+        """Follows stage 6 into stages.evaluate.progress; True when the line was one of its own."""
+        rec = self.shop.stages["evaluate"]
+        progress = rec.get("progress")
+        if progress is None:
+            return False
+        if m := self.EV_UPLOADED.match(text):
+            progress.update(upload_id=m.group(1), turns=int(m.group(2)))
+        elif m := self.EV_STARTED.match(text):
+            progress.update(run_id=m.group(1), phase="model", state="queued")
+        elif m := self.EV_STATUS.match(text):
+            state, percent, message = m.group(1), int(m.group(2)), m.group(3).strip()
+            phase, done, total = _eval_phase(message, state)
+            now = _now()
+            if progress["first_at"] is None and percent > 0:
+                progress.update(first_at=now, first_percent=percent)
+            progress.update(state=state, percent=percent, message=message or None, updated=now)
+            if phase:
+                progress.update(phase=phase, done=done, total=total)
+        elif self.EV_SAVED.match(text):
+            progress.update(phase="export", state="completed", percent=100, saved=True, updated=_now())
+        else:
+            return False
+        return True
+
+    def _end_turn(self, status: str, seconds: float | None = None) -> None:
+        if self.turn:
+            self.turn.update(status=status, seconds=seconds)
+        self.turn = None
 
     def line(self, text: str) -> None:
         if not text.strip():
@@ -348,20 +446,42 @@ class _RunnerOutput:
         elif m := self.STAGE.match(text):
             sid, what = m.group(1), m.group(2)
             self.stage = sid
+            shop.pause = None
             rec = shop.stages[sid]
             if what == "started":
                 rec.update(status="running", started=rec["started"] if sid == "chat" else _now())
+                if sid == "evaluate":
+                    rec["progress"] = {
+                        "phase": "upload", "state": "uploading", "percent": 0, "message": None,
+                        "done": None, "total": None, "turns": None, "upload_id": None, "run_id": None,
+                        "first_at": None, "first_percent": None, "updated": _now(), "saved": False,
+                    }
             elif what == "done":
                 rec.update(status="done", finished=_now())
             elif what.startswith("failed"):
                 rec.update(status="failed", error=m.group(3), finished=_now())
+        elif self.stage == "evaluate" and self._eval_progress(text):
+            pass
         elif m := self.TURN.match(text):
+            shop.pause = None
+            self._sync_finished_turns()
             number = int(m.group(1))
             self.turn = next((t for t in shop.turns if t["number"] == number), None)
             if self.turn:
-                self.turn["status"] = "running"
-        elif (m := self.ANSWERED.match(text)) and self.turn:
-            self.turn.update(status="answered", seconds=float(m.group(1)))
+                self.turn.update(status="running", seconds=None)
+        elif m := self.ANSWERED.match(text):
+            self._end_turn("answered", float(m.group(1)))
+        elif m := self.SLOWER.match(text):
+            self.limit = int(m.group(1))
+        elif m := self.COOLDOWN.match(text):
+            seconds = float(m.group(1))
+            shop.pause = {"reason": "rate_limit", "seconds": seconds, "until": _now() + seconds,
+                          "limit": self.limit}
+        else:
+            for pattern, status in self.TURN_ENDED:
+                if pattern.match(text):
+                    self._end_turn(status)
+                    break
         shop.add_log(self.stage, text, tone)
 
 
@@ -377,6 +497,44 @@ def _kill_tree(proc: subprocess.Popen) -> None:
 
 
 # --- history -----------------------------------------------------------------------------
+
+class RunNotFound(Exception):
+    pass
+
+
+class RunBusy(Exception):
+    pass
+
+
+_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+
+
+def delete_run(dataset: str, run_id: str, job: Job | None) -> Path:
+    """Deletes one run folder, data/runs/<dataset>/<run_id>/, for good (the evaluator keeps its
+    own copy of the upload). Not the run a job is working on right now."""
+    if not (_NAME.match(dataset) and _NAME.match(run_id)) or ".." in dataset or ".." in run_id:
+        raise RunNotFound(f"no run {dataset}/{run_id}")
+    base = (config.DATA / "runs").resolve()
+    run_dir = (base / dataset / run_id).resolve()
+    if run_dir.parent.parent != base or not (run_dir / "run.json").is_file():
+        raise RunNotFound(f"no run {dataset}/{run_id}")
+    if job and job.status == "running" and any(
+        s.dataset == dataset and s.run_id == run_id and s.status == "running" for s in job.shops
+    ):
+        raise RunBusy("This run is still going. Stop it or wait for it to finish, then delete it.")
+    # Move it out of the history first: on Windows the move fails as a whole while a file of the
+    # run is open elsewhere, so a refused delete leaves the run complete, never half deleted.
+    doomed = base / f".deleting-{dataset}-{run_id}-{uuid.uuid4().hex[:6]}"
+    try:
+        run_dir.rename(doomed)
+    except OSError as exc:
+        raise RunBusy(
+            f"Could not delete {run_id}: a file of the run may be open in another program "
+            f"(a PDF viewer, Excel, an editor). Close it and try again. ({exc.strerror or exc})"
+        ) from exc
+    shutil.rmtree(doomed, ignore_errors=True)  # anything left is hidden from the history
+    return run_dir
+
 
 def list_runs(limit: int = 100) -> list[dict[str, Any]]:
     """Every runner run under data/runs/, newest first, with its result when evaluated."""

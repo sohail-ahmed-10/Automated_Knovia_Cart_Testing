@@ -5,6 +5,7 @@
     GET  /api/jobs/current        the current (or last) job, polled by the dashboard
     POST /api/jobs/current/stop   stop it
     GET  /api/runs                run history from data/runs/
+    DELETE /api/runs/<dataset>/<run_id>   delete one run folder (not the one running now)
     GET  /files/<path>            a file under data/ (?view=1 opens it in the browser)
 
 Binds to 127.0.0.1 only: the data is other shops' and stays on this machine.
@@ -18,7 +19,7 @@ import urllib.request
 from flask import Flask, abort, jsonify, request, send_from_directory
 
 from . import config
-from .jobs import Pipeline, list_runs
+from .jobs import Pipeline, RunBusy, RunNotFound, delete_run, list_runs
 
 app = Flask(__name__, static_folder=None)
 pipeline = Pipeline()
@@ -100,6 +101,17 @@ def stop_job():
 @app.get("/api/runs")
 def runs():
     return jsonify(list_runs())
+
+
+@app.delete("/api/runs/<dataset>/<run_id>")
+def remove_run(dataset: str, run_id: str):
+    try:
+        delete_run(dataset, run_id, pipeline.job)
+    except RunNotFound as exc:
+        return jsonify({"error": str(exc)}), 404
+    except RunBusy as exc:
+        return jsonify({"error": str(exc)}), 409
+    return jsonify({"deleted": f"{dataset}/{run_id}"})
 
 
 @app.get("/files/<path:rel>")
