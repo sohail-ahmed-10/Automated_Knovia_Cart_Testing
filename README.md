@@ -1,21 +1,21 @@
 # Automated Knovia Cart Testing
 
-Automated evaluation of the **Knovia Cart** shopping chatbot. For each shop the
-pipeline:
+Automated evaluation of the **Knovia Cart** shopping chatbot. You paste shop URLs in the
+dashboard and press **Start**. For each shop, one after another, the pipeline:
 
-1. builds a test dataset: the product catalog and a question-and-answer file;
-2. loads the catalog into the chat app;
-3. has a full customer conversation with the bot through its real web UI;
-4. sends the conversation to the local evaluator site;
-5. returns the evaluator's results as **JSON, CSV and PDF**, plus a short summary.
+1. scrapes the shop's products;
+2. formats them as a catalog for the chat app (missing values filled with synthetic data);
+3. writes a question-and-answer file: customer questions with the correct answers;
+4. uploads the catalog into the chat app and waits until it is active;
+5. has the customer conversation with the bot through its real web UI;
+6. sends the conversation to the local evaluator site;
+7. returns the evaluator's results as **PDF, CSV and JSON**, plus a short summary compared
+   with the previous run.
 
-One button runs it for one shop or a batch of shops. Every run keeps its files, so
-runs can be compared over time.
+Then the next URL starts at step 1. Every run keeps its files, so runs can be compared over time.
 
-> **Status (2026-12-09): early build.** The dashboard works with a *simulated* run.
-> The runner chats with the real chat app (stage 4) and evaluates the conversation on the
-> evaluator (stage 5), then writes a short report of the run (stage 6), recording every
-> run. The dashboard connection and batches are next. See [Status](#status).
+> **Status (2026-12-09):** both parts are connected. The dashboard runs all seven steps for
+> real through a small server (`server/`). See [Status](#status).
 
 ---
 
@@ -40,24 +40,32 @@ runs can be compared over time.
 ## How it works
 
 ```
-                    DATASET PART                                CONVERSATION RUNNER PART
-         ┌──────────────────────────────────────┐        ┌───────────────────────────────────────┐
-shop URL │ 1 Scrape ──► 2 Q&A file ──► 3 Load   │ hand-  │ 4 Chat run ──► 5 Evaluate ──► 6 Report│
- ──────► │   catalog      (qa.txt)      catalog  │ over ─►│   (Playwright   (evaluator    summary │
-         │   (CSV)                      into the │        │   in the chat   HTTP API)     .json   │
-         │                              chat app │        │   UI)                                 │
-         └──────────────────────────────────────┘        └───────────────────────────────────────┘
-          data/datasets/<shop>/ + active catalog          data/runs/<shop>/<run_id>/
+ dashboard (one page)  ──►  server/  ──►  for each URL, one after another:
+
+            DATASET PART (Automate_upto_catalog/)                    RUNNER (runner/)
+  ┌────────────────────────────────────────────────────┐  hand-  ┌──────────────────────────────────────┐
+  │ 1 Scrape ─► 2 Format ─► 3 Q&A file ─► 4 Activate   │  over ─►│ 5 Chat ─► 6 Evaluate ─► 7 Report     │ ─► next URL
+  │   (Shopify   (catalog     (Gemini or    catalog    │         │  (Playwright (evaluator   (summary,  │
+  │   products)   CSV)         offline)     (Playwright│         │  in the chat  HTTP API)   compared)  │
+  │                                         in chat UI)│         │  UI)                                 │
+  └────────────────────────────────────────────────────┘         └──────────────────────────────────────┘
+   data/datasets/<dataset>/ + active catalog                       data/runs/<dataset>/<run_id>/
 ```
 
 | # | Stage | Part | Input | Output |
 |---|---|---|---|---|
-| 1 | **Scrape catalog**: shop website → catalog in the chat app's upload format | Dataset | shop URL | `<dataset>.csv` (+ `variants.csv`) |
-| 2 | **Q&A file**: customer questions with the correct answers; a reviewed file is kept, not regenerated | Dataset | `<dataset>.csv` | `<dataset>_qa.txt` |
-| 3 | **Load catalog**: upload `<dataset>.csv` to the chat app, which indexes and embeds it and makes it the active catalog | Dataset | `<dataset>.csv` | active catalog in the chat app |
-| 4 | **Chat run**: type every customer line in the chat UI, time each answer, download the conversation | Runner | `<dataset>_qa.txt` | `conversation.json` |
-| 5 | **Evaluate**: send the conversation and the Q&A file (as the answer key) to the evaluator through its HTTP API, wait, download its results | Runner | `conversation.json`, `<dataset>_qa.txt` | `evaluation.json`, `evaluation.csv`, `evaluation_report.pdf` |
-| 6 | **Report**: pass / partial / fail, pass rate, average and median score, seconds per turn, the turns to look at with the judge's reason, compared with the previous run | Runner | `run.json`, `evaluation.json` | `summary.json`, `summary.md` |
+| 1 | **Scrape**: the shop's `/products.json` (`data scraping/scrape_shopify.py`) | Dataset | shop URL | `raw/<store>/products.csv`, `variants.csv` |
+| 2 | **Format**: the chat app's catalog upload format; missing values filled with synthetic data | Dataset | raw `products.csv` | `<dataset>.csv` |
+| 3 | **Q&A file**: 15–20 customer questions with the correct answers, checked against the catalog. An existing file that still fits the catalog is kept (it may be reviewed, and runs compare only with the same answer key) | Dataset | `<dataset>.csv` | `<dataset>_qa.txt` |
+| 4 | **Activate catalog**: upload `<dataset>.csv` in the chat UI, click **Upload and activate**, wait until it is indexed and active | Dataset | `<dataset>.csv` | active catalog in the chat app |
+| 5 | **Chat**: type every customer line in the chat UI, time each answer, download the conversation | Runner | `<dataset>_qa.txt` | `conversation.json` |
+| 6 | **Evaluate**: send the conversation and the Q&A file (as the answer key) to the evaluator through its HTTP API, wait, download its results | Runner | `conversation.json`, `<dataset>_qa.txt` | `evaluation.json`, `evaluation.csv`, `evaluation_report.pdf` |
+| 7 | **Report**: pass / partial / fail, pass rate, average and median score, seconds per turn, the turns to look at with the judge's reason, compared with the previous run | Runner | `run.json`, `evaluation.json` | `summary.json`, `summary.md` |
+
+`server/` runs steps 1–4 by calling the dataset part's functions, then steps 5–7 by starting
+the runner (`python -m runner run <dataset> --from chat`). The runner's own `run.json` keeps
+its six stage ids (`scrape`, `qa`, `load` are recorded as handed over; `chat`, `evaluate`,
+`report` are the ones it runs).
 
 Design decisions:
 
@@ -68,7 +76,7 @@ Design decisions:
 - **Files, not a database.** Every run is a folder of plain files (`run.json`,
   `conversation.json`, the evaluator's results). They're easy to open, compare and archive.
 - **Shops run one after another.** The chat app has one active catalog, and loading the
-  next shop (stage 3) replaces it. Running one shop at a time also keeps within the LLM's rate limits. A failed
+  next shop (step 4) replaces it. Running one shop at a time also keeps within the LLM's rate limits. A failed
   shop is recorded and the batch goes on to the next one.
 - **Every run records what it tested:** the chat app's URL, model and active catalog,
   the runner's commit, the options used, and timings per stage and per turn.
@@ -79,18 +87,14 @@ Design decisions:
 
 | Part | State |
 |---|---|
-| `dashboard/`: pipeline page (stages, live turn grid, results, run history) | ✅ UI built; plays a **simulated** run. Not connected to the runner yet. |
-| `runner/`: command line, Q&A file reader, run folder, `run.json`, active-catalog check, rerun of stages 5 and 6 | ✅ built, 62 tests in total |
-| Stage 4: Chat run (Playwright) | ✅ built; ran all 29 KANADEMONO turns on the real chat app; pacing for the chat app's rate limit (5 lines/min) added after that run |
-| Stage 5: Evaluate (evaluator HTTP API) | ✅ built; tested against a fake evaluator; first full automatic run 2026-12-09 (29 turns, 58.6% pass) |
-| Stage 6: Report | ✅ built; `summary.json` + `summary.md`, compared with the previous run |
-| Stages 1–3: dataset part (scraper, Q&A generator, catalog upload) | ⏳ in progress separately; will be called by the same Start button |
-| Server: dashboard ↔ runner, Start button runs for real | ⏳ planned |
-| Batches: one URL, n of them or all | ⏳ planned (designed, see [Roadmap](#roadmap)) |
-
-The dashboard's KANADEMONO verdicts are real: the evaluation from 2026-12-08, 29 turns,
-16 pass, 5 partial, 8 fail, 55.2% pass rate. Everything else a demo run shows is
-simulated and labelled as such.
+| `dashboard/`: the only UI: shop URLs, Start / Stop, the 7 steps per shop, live questions, result, files, log, run history | ✅ connected to the server; no simulated data |
+| `server/`: runs every URL through steps 1–7, one shop after another; a failed shop doesn't stop the next | ✅ built, 7 tests; tested on the real chat app 2026-12-09 (kurand.jp steps 1–5, then a non-Shopify URL failing cleanly at step 1) |
+| Steps 1–4: dataset part (`Automate_upto_catalog/`: scraper, formatter, Q&A generator, catalog upload) | ✅ built |
+| `runner/`: command line, Q&A file reader, run folder, `run.json`, active-catalog check, rerun of steps 6 and 7 | ✅ built, 62 tests |
+| Step 5: Chat (Playwright) | ✅ built; ran all 29 KANADEMONO turns on the real chat app; pacing for the chat app's rate limit (5 lines/min) |
+| Step 6: Evaluate (evaluator HTTP API) | ✅ built; first full automatic run 2026-12-09 (29 turns, 58.6% pass) |
+| Step 7: Report | ✅ built; `summary.json` + `summary.md`, compared with the previous run |
+| Results site shared by link on the LAN | ⏳ planned (see [Roadmap](#roadmap)) |
 
 ---
 
@@ -99,11 +103,20 @@ simulated and labelled as such.
 ```
 Automated_Knovia_Cart_Testing/
 ├── README.md                 this file
+├── requirements.txt          Python packages for everything (server, dataset part, runner)
 ├── .gitignore                keeps data/, venvs, node_modules, build output, .env files out of Git
-├── dashboard/                React + Vite + Tailwind web page (port 5174)
+├── dashboard/                React + Vite + Tailwind web page: the only UI
 │   ├── README.md
-│   └── src/eval/             the pipeline page, its demo run and tests
-├── runner/                   Python package: the conversation runner (stages 3–6)
+│   └── src/eval/             the pipeline page, its API client and tests
+├── server/                   Flask app on 127.0.0.1:5050: the dashboard's API and the built dashboard
+│   ├── app.py                /api/status, /api/jobs, /api/runs, /files/...
+│   ├── jobs.py               runs each URL through steps 1–7, one after another
+│   ├── config.py             paths, settings from the two .env files
+│   └── tests/                job loop tests (fake dataset part, fake runner)
+├── Automate_upto_catalog/    the dataset part (steps 1–4)
+│   ├── data scraping/        scrape_shopify.py
+│   └── pipeline_app/         formatter, Q&A generator (Gemini or offline), catalog upload (Playwright)
+├── runner/                   Python package: the conversation runner (steps 5–7)
 │   ├── README.md
 │   ├── pyproject.toml
 │   ├── src/runner/
@@ -120,12 +133,9 @@ Automated_Knovia_Cart_Testing/
 │   │   └── stages/           chat_run, evaluate, report
 │   └── tests/
 └── data/                     git-ignored: datasets and run results (created locally)
-    ├── datasets/<dataset>/     <dataset>.csv, <dataset>_qa.txt (from the dataset part)
-    ├── runs/<shop>/<run_id>/
-    └── batches/<batch_id>/   (planned)
+    ├── datasets/<dataset>/     <dataset>.csv, <dataset>_qa.txt, raw/ (from the dataset part)
+    └── runs/<shop>/<run_id>/
 ```
-
-Planned: `server/`, a small FastAPI app between the dashboard and the runner.
 
 ---
 
@@ -133,11 +143,11 @@ Planned: `server/`, a small FastAPI app between the dashboard and the runner.
 
 | Tool | Version | Used by |
 |---|---|---|
-| Python | 3.12 or newer (developed on 3.14) | runner |
+| Python | 3.12 or newer (developed on 3.12 and 3.14) | server, dataset part, runner |
 | Node.js + npm | Node 20 or newer | dashboard |
-| Playwright Chromium | installed by `python -m playwright install chromium` | runner, stages 3–4 |
-| **Knovia Cart chat app** | branch `milestone/M1-soft-launch` of the chatbot repo | stages 3–4 |
-| Knovia Chatbot Evaluator | on the team's LAN (address in `runner/.env`) | stage 5 |
+| Playwright Chromium | installed by `python -m playwright install chromium` | steps 4–5 |
+| **Knovia Cart chat app** | branch `milestone/M1-soft-launch` of the chatbot repo | steps 4–5 |
+| Knovia Chatbot Evaluator | on the team's LAN (address in `runner/.env`) | step 6 |
 
 The chat app is a separate repository and runs on its own:
 
@@ -156,63 +166,56 @@ It needs a working LLM key in its own `.env`. Check it with
 All commands are Windows PowerShell, run from the repository root unless a `cd` says
 otherwise.
 
-### 1. Dashboard
+### 1. Set up (once)
 
 ```powershell
-cd dashboard
-npm ci            # first time, or after package-lock.json changes
-npm run dev       # http://localhost:5174
+python -m pip install -r requirements.txt        # server, dataset part and runner (installs runner/ in editable mode)
+python -m playwright install chromium            # the browser for steps 4 and 5
+cd dashboard; npm ci; npm run build; cd ..       # builds the page the server shows (again after dashboard changes)
 ```
 
-### 2. Runner
+A virtual environment works too (`py -3.12 -m venv .venv`, then use `.\.venv\Scripts\python.exe`).
+
+### 2. Settings
+
+Two `.env` files, both git-ignored. Copy each `.env.example` next to it and fill it in:
+
+| File | Setting | Without it |
+|---|---|---|
+| `Automate_upto_catalog/.env` | `GEMINI_API_KEY` (free tier works), `GEMINI_MODEL` | Q&A files come from the offline generator |
+| `runner/.env` | `KC_EVALUATOR_URL=http://<evaluator-host>:8090` | runs stop after step 5 (Chat) |
+
+They are read again on every run: no restart needed after editing them.
+
+### 3. Run
+
+Start the chat app (see [Requirements](#requirements)), then:
 
 ```powershell
-cd runner
-py -3.14 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -e ".[dev]"
-.\.venv\Scripts\python.exe -m playwright install chromium   # once; needed for stage 4
-.\.venv\Scripts\python.exe -m pytest                        # 62 tests
+python -m server
 ```
 
-You can activate the venv instead of typing the full path (see
-[Troubleshooting](#troubleshooting) if PowerShell blocks it):
+Open <http://localhost:5050>, paste shop URLs, press **Start**. The chips at the top say
+whether the chat app, Gemini and the evaluator are ready.
+
+**Working on the dashboard:** keep `python -m server` running and use `cd dashboard; npm run dev`
+(<http://localhost:5174>, hot reload; it forwards `/api` and `/files` to the server).
+
+### 4. Tests
 
 ```powershell
-.\.venv\Scripts\Activate.ps1
-python -m pytest
+python -m pytest server/tests                       # 7 tests: the job loop
+cd runner; python -m pytest; cd ..                  # 62 tests: the runner
+cd dashboard; npm run typecheck; npm test; cd ..    # 9 tests: the page's helpers
 ```
-
-### 3. A dataset
-
-Put the shop's files in `data/datasets/<dataset>/`. The dataset name is the folder name
-(lower-case letters, digits, `-` and `_`), and the files are named after it:
-
-```
-data/datasets/kanademono/
-├── kanademono_qa.txt    required: questions and correct answers (<dataset>_qa.txt)
-└── kanademono.csv       the catalog from the dataset part (<dataset>.csv; the runner only notes whether it exists)
-```
-
-Other names (for example `qa.txt` or `products.csv`) are not read. The full rules are in
-[Dataset hand-over](#dataset-hand-over).
-
-### 4. A dry run
-
-With the chat app running:
-
-```powershell
-cd runner
-.\.venv\Scripts\python.exe -m runner list
-.\.venv\Scripts\python.exe -m runner run kanademono --from chat --dry-run
-```
-
-It reads `<dataset>_qa.txt`, checks which catalog is active in the chat app, creates the run folder
-with `run.json` and `run.log`, lists the turns, and stops. It opens no browser and
-makes no LLM calls.
 
 ---
 
 ## Running the runner
+
+The dashboard starts the runner for you. On its own, from `runner/`, it reruns or checks a
+shop whose dataset is ready and whose catalog is active (for example a dry run:
+`python -m runner run kurand --from chat --dry-run`).
 
 ```
 python -m runner run <shop> [--from chat|evaluate|report] [--run RUN_ID] [--turns SPEC] [--headed] [--dry-run]
@@ -221,7 +224,7 @@ python -m runner list
 
 | Option | Meaning |
 |---|---|
-| `--from chat` | Default. Start at stage 4 with the catalog the dataset part left active, then evaluate. The run records the active catalog (size, categories). **The runner can't check that this catalog matches the Q&A file**, so check it yourself in the log. |
+| `--from chat` | Default. Start at step 5 (Chat) with the catalog the dataset part left active, then evaluate. The run records the active catalog (size, categories). **The runner can't check that this catalog matches the Q&A file**, so check it yourself in the log. |
 | `--from evaluate --run 2026-12-09_105208` | Evaluate an existing run's `conversation.json` again, then write its report (same folder; `run.json` notes the rerun). |
 | `--from report --run 2026-12-09_120424` | Write an existing run's `summary.json` / `summary.md` again. Reads files only: no chat app, no evaluator. |
 | `--turns 1-5` | Type only these turns. `1,3,7-9` also works. Default: all. Use a few turns to test the browser steps before a full run. |
@@ -249,8 +252,8 @@ More detail: [runner/README.md](runner/README.md).
 
 ## Dataset hand-over
 
-This section is the contract between the **dataset part** (stages 1–3: scrape, Q&A file,
-load catalog) and the **runner** (stages 4–6: chat run, evaluate, report). Output that
+This section is the contract between the **dataset part** (steps 1–4: scrape, format, Q&A file,
+activate catalog) and the **runner** (steps 5–7: chat, evaluate, report). Output that
 follows it can be used by the runner with no other changes.
 
 ### What the dataset part delivers
@@ -301,21 +304,24 @@ It reads the Q&A file, checks the active catalog and creates a run folder with `
 without sending a message. `OK: dry run: N turns, nothing sent` means the hand-over works.
 A Q&A error names the line, for example `kanademono_qa.txt:14: expected [Turn 3], found [Turn 4]`.
 
-### Still to agree (dataset part + runner)
+### How the server connects the two parts
 
-- **How the one-button run calls stages 1–3:** a command, a Python function, or by hand
-  before the run (today: by hand).
-- **Matching the catalog with the Q&A file:** the runner can't yet tell whether the active
-  catalog is the one the Q&A file was written for. Option: a small file next to the CSV with
-  the product count (or catalog name), which the runner compares with what the chat app reports.
-- **Reviewed Q&A files:** how a reviewed `<dataset>_qa.txt` is marked, so it is kept and
-  never generated again.
+- **One button runs everything:** `server/jobs.py` calls the dataset part's functions for steps
+  1–4 (`pipeline_app/pipeline.py`), then starts `python -m runner run <dataset> --from chat`
+  for steps 5–7 and follows its output (turns, stages). `run.json` and `summary.json` are read
+  once the runner has finished.
+- **Catalog and Q&A file match:** both come from the same run's step 2. Step 4 checks that
+  the chat app reports as many active products as the CSV has, and warns in the log if not.
+- **Reviewed Q&A files:** step 3 keeps an existing `<dataset>_qa.txt` as long as it still fits
+  the catalog (every product code, name and price checked), so a reviewed file is never
+  overwritten by accident and runs stay comparable. **Write a new Q&A file** in the dashboard
+  forces a new one; the old file is kept as `<dataset>_qa.<time>.bak.txt`.
 
 ---
 
 ## Data and file formats
 
-### `<dataset>_qa.txt` (input, from stage 2)
+### `<dataset>_qa.txt` (input, from step 3)
 
 One block per turn, numbered from 1 with no gaps. The runner types the `Customer:`
 line, and the evaluator compares the bot's answer with the correct answer.
@@ -340,7 +346,7 @@ Correct answer (English):
 - The answer block is indented. The indent is removed, and line breaks are kept.
 - Errors name the file and line, for example `kanademono_qa.txt:14: expected [Turn 3], found [Turn 4]`.
 
-### `<dataset>.csv` (input, from stage 1)
+### `<dataset>.csv` (input, from step 2)
 
 The chat app's catalog upload format. The chat app checks it on upload.
 
@@ -350,17 +356,17 @@ The chat app's catalog upload format. The chat app checks it on upload.
 data/runs/<shop>/<run_id>/         run_id = YYYY-MM-DD_HHMMSS (a second run in the same second gets -2)
 ├── run.json                       the run record (below), rewritten after every change
 ├── run.log                        timestamped log
-├── conversation.json              stage 4: the chat UI's own export
-├── evaluation.json / .csv         stage 5: from the evaluator
-├── evaluation_report.pdf          stage 5: from the evaluator
-├── answer_key.txt                 stage 5: the answer key sent to the evaluator
-├── summary.json                   stage 6: the run's summary (below), for the dashboard
-└── summary.md                     stage 6: the same, for people to read
+├── conversation.json              step 5: the chat UI's own export
+├── evaluation.json / .csv         step 6: from the evaluator
+├── evaluation_report.pdf          step 6: from the evaluator
+├── answer_key.txt                 step 6: the answer key sent to the evaluator
+├── summary.json                   step 7: the run's summary (below), for the dashboard
+└── summary.md                     step 7: the same, for people to read
 ```
 
-### `summary.json` (stage 6)
+### `summary.json` (step 7)
 
-One file per run, written after stage 5 (or again with `--from report --run <run_id>`).
+One file per run, written after step 6 (or again with `--from report --run <run_id>`).
 `summary.md` has the same content as a page to read.
 
 ```jsonc
@@ -520,7 +526,7 @@ chat app's own `.env`.
 | `No module named runner` / `No module named pytest` | The system Python ran instead of the venv. Activate the venv or call `.\.venv\Scripts\python.exe`. |
 | `Port 5174 is already in use` | An old dev server is still running. Close its terminal, or find it with `Get-NetTCPConnection -LocalPort 5174` and stop its process. |
 | `chat API not reachable at http://localhost:8000` | The chat app's API isn't running, or runs on another port (set `KC_API_URL`). |
-| `no catalog is active in the chat app` | The dataset part (stage 3) hasn't loaded the shop's catalog yet: upload it in the chat UI. |
+| `no catalog is active in the chat app` | Step 4 (Activate catalog) hasn't run or failed: see its log in the dashboard. |
 | `no evaluator address: set KC_EVALUATOR_URL` | Copy `runner/.env.example` to `runner/.env` and fill in the evaluator's address. |
 | `evaluator (...): ... failed` | The evaluator machine is off or unreachable; check `http://<host>:8090/api/health`. |
 | `git commit -m $msg` fails with `pathspec ... did not match` | Windows PowerShell 5.1 breaks double quotes inside a native command's argument. Remove them from the message, or write it to a file and use `git commit -F <file>`. |
@@ -545,11 +551,11 @@ chat app's own `.env`.
    only: `evaluation_report.pdf`, `evaluation.csv`, `evaluation.json`, `summary.md`,
    `summary.json`, `conversation.json`). Each run has its own link
    (`#/runs/<dataset>/<run_id>`) to paste in a chat. LAN only, never on the internet.
-6. **Start button:** starts a run from the dashboard; only on the PC that runs it
-   (`localhost`), so people with the link can look and download but can't start runs
-   (each run uses the chat app's Gemini quota).
-7. **Batches:** paste or upload a list of shop URLs, pick one, n or all, and run them one
-   after another. Each shop gets its own results, with one summary per batch in
-   `data/batches/<batch_id>/`.
-8. **Dataset stages connected:** the Start button calls the scraper, the Q&A generator and
-   the catalog upload for each URL. A reviewed `<dataset>_qa.txt` is kept, not regenerated.
+6. ~~Start button~~ (done 2026-12-09: the dashboard runs all seven steps through `server/`;
+   it listens on `127.0.0.1` only).
+7. ~~Batches~~ (done: paste any number of URLs; they run one after another, and a failed
+   shop doesn't stop the next).
+8. ~~Dataset stages connected~~ (done: steps 1–4 run from the same Start button; a Q&A file
+   that still fits the catalog is kept).
+9. **Results site on the LAN** (item 5): the server would need to listen on the LAN with
+   read-only access for others, while only this PC can start runs.

@@ -1,0 +1,14 @@
+# Everything the pipeline needs, for one Python environment (3.12 or newer):
+#   python -m pip install -r requirements.txt
+#   python -m playwright install chromium
+
+# server/ (the dashboard's API)
+flask>=3.0
+
+# Automate_upto_catalog/ (the dataset part: scraper, formatter, Q&A generator, catalog upload)
+requests>=2.31
+google-genai>=1.0
+playwright>=1.49
+
+# runner/ (chat, evaluate, report), installed from its folder with its test extras
+-e ./runner[dev]

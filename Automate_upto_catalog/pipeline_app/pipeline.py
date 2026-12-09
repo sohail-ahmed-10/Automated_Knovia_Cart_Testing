@@ -1,42 +1,39 @@
 """
-Runs the four steps for each store URL, one store at a time:
-  scrape -> format -> conversation -> upload to Knovia Cart
+The dataset part of the pipeline for one shop, as four steps the server calls in order:
 
-State lives in a Job object that the web server reads for the progress view.
+    scrape -> format -> Q&A file -> load catalog (upload and activate in the chat app)
+
+They write the dataset hand-over (see the root README): data/datasets/<dataset>/<dataset>.csv
+and <dataset>_qa.txt, and leave the catalog active in the chat app. data/ is git-ignored.
+Every step takes a `log` function and raises an exception with a readable message on failure.
 """
 
 import os
 import re
 import subprocess
 import sys
-import threading
 import time
-import uuid
 from pathlib import Path
 
-from .conversation import generate_conversation
-from .formatter import format_catalog
 from . import settings
+from .conversation import format_errors, generate_conversation, is_minor, load_catalog, validate
+from .formatter import format_catalog
 
 ROOT = Path(__file__).resolve().parent.parent          # Automate_upto_catalog/
 REPO = ROOT.parent                                      # repository root
 SCRAPER = ROOT / "data scraping" / "scrape_shopify.py"
-# The dataset hand-over in the repository README: data/datasets/<dataset>/<dataset>.csv
-# and <dataset>_qa.txt. data/ is git-ignored.
-OUTPUT = REPO / "data" / "datasets"
+DATASETS = REPO / "data" / "datasets"
 EXAMPLE_CONVERSATION = Path(__file__).resolve().parent / "examples" / "format_example_qa.txt"
 
-STEPS = ["scrape", "format", "conversation", "upload"]
+HOST_PREFIXES = ("www", "shop", "store", "online", "onlinestore", "jp", "en")
 
 
 def normalize_store(url: str) -> str:
+    """https://www.kurand.jp/collections/x -> kurand.jp"""
     s = url.strip().lower()
     s = re.sub(r"^https?://", "", s)
     s = s.split("/")[0].split("?")[0]
     return s[4:] if s.startswith("www.") else s
-
-
-HOST_PREFIXES = ("www", "shop", "store", "online", "onlinestore", "jp", "en")
 
 
 def dataset_name(store: str) -> str:
@@ -48,164 +45,104 @@ def dataset_name(store: str) -> str:
     return re.sub(r"[^a-z0-9_-]+", "-", labels[0]).strip("-_") or "shop"
 
 
-class StoreRun:
-    def __init__(self, url):
-        self.url = url
-        self.store = normalize_store(url)
-        self.slug = dataset_name(self.store)
-        self.steps = {s: "pending" for s in STEPS}
-        self.logs = []
-        self.files = {}
-        self.stats = {}
-        self.error = None
-
-    def to_dict(self):
-        return {"url": self.url, "store": self.store, "slug": self.slug, "steps": self.steps,
-                "logs": self.logs[-200:], "files": self.files, "stats": self.stats, "error": self.error}
+def dataset_dir(dataset: str) -> Path:
+    path = DATASETS / dataset
+    path.mkdir(parents=True, exist_ok=True)
+    # data/ must never be committed. The root .gitignore covers it; this file keeps it out
+    # of Git even on a branch without that rule (it ignores everything, including itself).
+    guard = REPO / "data" / ".gitignore"
+    if not guard.exists():
+        guard.write_text("*\n", encoding="utf-8")
+    return path
 
 
-class Job:
-    def __init__(self, urls, options):
-        self.id = uuid.uuid4().hex[:8]
-        self.options = options
-        self.stores = [StoreRun(u) for u in urls]
-        self.status = "queued"
-        self.started = time.time()
-        self.finished = None
+# --- 1. scrape ---------------------------------------------------------------------------
 
-    def to_dict(self):
-        return {"id": self.id, "status": self.status, "options": self.options,
-                "started": self.started, "finished": self.finished,
-                "stores": [s.to_dict() for s in self.stores]}
+def scrape(store: str, dataset: str, max_products: int, log, on_process=None) -> Path:
+    """Runs data scraping/scrape_shopify.py; returns the raw products.csv.
 
-
-def run_step(run: StoreRun, name, fn):
-    run.steps[name] = "running"
-    try:
-        out = fn()
-        run.steps[name] = "done"
-        return out
-    except Exception as e:
-        run.steps[name] = "failed"
-        run.error = f"{name}: {e}"
-        run.logs.append(f"[{name}] ERROR {e}")
-        raise
-
-
-def scrape(run: StoreRun, max_products: int, log):
-    raw_dir = OUTPUT / run.slug / "raw"
-    cmd = [sys.executable, "-u", str(SCRAPER), "--store", run.store,
-           "--max", str(max_products), "--out", str(raw_dir)]
-    log("$ scrape_shopify.py --store " + run.store + f" --max {max_products}")
+    on_process(proc) receives the scraper's process, so the caller can stop it."""
+    raw_dir = dataset_dir(dataset) / "raw"
+    cmd = [sys.executable, "-u", str(SCRAPER), "--store", store, "--max", str(max_products),
+           "--out", str(raw_dir)]
+    log(f"scrape_shopify.py --store {store} --max {max_products}")
     env = {**os.environ, "PYTHONIOENCODING": "utf-8"}
     proc = subprocess.Popen(cmd, cwd=SCRAPER.parent, stdout=subprocess.PIPE, env=env,
                             stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
+    if on_process:
+        on_process(proc)
     last = ""
     for line in proc.stdout:
         if line.strip():
             last = line.strip()
             log(line.rstrip())
     if proc.wait() != 0:
-        raise RuntimeError(last or "scraper exited with an error (see log)")
-    found = list(raw_dir.glob("*/products.csv"))
+        raise RuntimeError(last or "the scraper stopped with an error (see the log)")
+    found = sorted(raw_dir.glob("*/products.csv"), key=lambda p: p.stat().st_mtime, reverse=True)
     if not found:
-        raise RuntimeError("scraper produced no products.csv")
+        raise RuntimeError("the scraper wrote no products.csv")
     return found[0]
 
 
-def process_store(run: StoreRun, opts):
-    def log(msg):
-        run.logs.append(f"{time.strftime('%H:%M:%S')} {msg}")
+# --- 2. format ---------------------------------------------------------------------------
 
-    out_dir = OUTPUT / run.slug
-    out_dir.mkdir(parents=True, exist_ok=True)
-    # data/ must never be committed. main's .gitignore covers it; this keeps it out of Git
-    # even on a branch without that file (it ignores everything, including itself).
-    guard = REPO / "data" / ".gitignore"
-    if not guard.exists():
-        guard.write_text("*\n", encoding="utf-8")
-
-    products_csv = run_step(run, "scrape", lambda: scrape(run, opts["max_products"], log))
-    run.files["raw_products"] = str(products_csv.relative_to(OUTPUT)).replace("\\", "/")
-
-    upload_csv = out_dir / f"{run.slug}.csv"
-
-    def do_format():
-        rows, report = format_catalog(products_csv, upload_csv, run.store)
-        filled = {k: v for k, v in report.items() if isinstance(v, int) and v and k != "total"}
-        log(f"Formatted {len(rows)} products ({report['language']}); "
-            f"synthetic values: {filled or 'none'}")
-        run.stats.update(products=len(rows), in_stock=sum(1 for r in rows if r["stock"]),
-                         synthetic=filled)
-        return rows
-
-    run_step(run, "format", do_format)
-    run.files["upload_csv"] = f"{run.slug}/{upload_csv.name}"
-
-    conv_txt = out_dir / f"{run.slug}_qa.txt"
-
-    def do_conversation():
-        if conv_txt.exists():
-            # keep the previous Q&A file (it may have been reviewed by hand)
-            backup = conv_txt.with_name(f"{run.slug}_qa.{time.strftime('%Y%m%d_%H%M%S')}.bak.txt")
-            conv_txt.replace(backup)
-            log(f"Previous Q&A file kept as {backup.name}")
-        info = generate_conversation(upload_csv, conv_txt, run.store, EXAMPLE_CONVERSATION,
-                                     use_llm=opts["use_llm"], api_key=settings.gemini_api_key(),
-                                     model=settings.gemini_model(), log=log)
-        log(f"Conversation: {info['turns']} turns via {info['generator']}"
-            + (f"; check warnings: {info['issues']}" if info["issues"] else "; all codes and prices verified"))
-        run.stats.update(turns=info["turns"], generator=info["generator"], conversation_issues=info["issues"])
-
-    run_step(run, "conversation", do_conversation)
-    run.files["conversation"] = f"{run.slug}/{conv_txt.name}"
-
-    if not opts["upload"]:
-        run.steps["upload"] = "skipped"
-        return
-
-    def do_upload():
-        from .uploader import upload_catalog
-        res = upload_catalog(upload_csv, base_url=opts["knovia_url"], headless=opts["headless"],
-                             skip_invalid=opts["skip_invalid"], screenshot_dir=out_dir, log=log)
-        if res.get("screenshot"):
-            run.files["upload_screenshot"] = f"{run.slug}/{Path(res['screenshot']).name}"
-        log(f"Upload result: {res['message']}")
-        if not res["ok"]:
-            raise RuntimeError(res["message"])
-        run.stats["active_products"] = res["products"]
-
-    run_step(run, "upload", do_upload)
+def format_dataset(products_csv: Path, store: str, dataset: str, log) -> dict:
+    """Writes data/datasets/<dataset>/<dataset>.csv in the chat app's upload format."""
+    catalog_csv = dataset_dir(dataset) / f"{dataset}.csv"
+    rows, report = format_catalog(products_csv, catalog_csv, store)
+    filled = {k: v for k, v in report.items() if isinstance(v, int) and v and k != "total"}
+    in_stock = sum(1 for r in rows if r["stock"])
+    log(f"Formatted {len(rows)} products ({report['language']}), {in_stock} in stock; "
+        f"filled with synthetic data: {filled or 'nothing'}")
+    return {"catalog_csv": catalog_csv, "products": len(rows), "in_stock": in_stock, "synthetic": filled}
 
 
-_lock = threading.Lock()
-current_job = None
+# --- 3. Q&A file -------------------------------------------------------------------------
+
+def write_qa(catalog_csv: Path, store: str, dataset: str, log, new: bool = False) -> dict:
+    """Writes data/datasets/<dataset>/<dataset>_qa.txt.
+
+    An existing Q&A file is kept when it still fits the catalog (same codes, names and
+    prices): it may have been reviewed, and runs can only be compared when they use the same
+    answer key. new=True (or a file that no longer fits) writes a new one; the old file is
+    kept as <dataset>_qa.<time>.bak.txt."""
+    qa_txt = dataset_dir(dataset) / f"{dataset}_qa.txt"
+    if qa_txt.exists():
+        text = qa_txt.read_text(encoding="utf-8-sig")
+        problems = [i for i in validate(text, load_catalog(catalog_csv)) if not is_minor(i)]
+        if not new and not problems:
+            turns = len(re.findall(r"^\[Turn \d+\]", text, re.M))
+            log(f"Kept the existing {qa_txt.name} ({turns} turns): it still fits the catalog")
+            return {"qa_txt": qa_txt, "turns": turns, "generator": "existing file", "issues": [],
+                    "kept": True}
+        if problems and not new:
+            log(f"The existing {qa_txt.name} no longer fits the catalog ({problems[0]}); writing a new one")
+        backup = qa_txt.with_name(f"{dataset}_qa.{time.strftime('%Y%m%d_%H%M%S')}.bak.txt")
+        qa_txt.replace(backup)
+        log(f"Previous Q&A file kept as {backup.name}")
+
+    info = generate_conversation(catalog_csv, qa_txt, store, EXAMPLE_CONVERSATION, use_llm=True,
+                                 api_key=settings.gemini_api_key(), model=settings.gemini_model(),
+                                 log=log)
+    if format_errors(qa_txt.read_text(encoding="utf-8")):
+        raise RuntimeError(f"{qa_txt.name} does not follow the Q&A format")
+    log(f"Q&A file: {info['turns']} turns via {info['generator']}"
+        + (f"; warnings: {info['issues']}" if info["issues"] else "; every code and price checked"))
+    return {"qa_txt": qa_txt, **info, "kept": False}
 
 
-def start_job(urls, options):
-    """Starts a background job; returns it, or None if one is already running."""
-    global current_job
-    if not _lock.acquire(blocking=False):
-        return None
-    job = Job(urls, options)
-    current_job = job
+# --- 4. load catalog ---------------------------------------------------------------------
 
-    def worker():
-        try:
-            job.status = "running"
-            for run in job.stores:
-                try:
-                    process_store(run, options)
-                except Exception:
-                    pass            # recorded on the run; carry on with the next URL
-                for s in STEPS:
-                    if run.steps[s] == "pending":
-                        run.steps[s] = "skipped"
-            failed = sum(1 for r in job.stores if r.error)
-            job.status = "done" if not failed else ("failed" if failed == len(job.stores) else "partial")
-        finally:
-            job.finished = time.time()
-            _lock.release()
+def load_into_chat_app(catalog_csv: Path, products: int, chat_ui_url: str, headless: bool, log) -> dict:
+    """Uploads the catalog in the chat UI, clicks Upload and activate, waits until it is active."""
+    from .uploader import upload_catalog          # Playwright: imported only when needed
 
-    threading.Thread(target=worker, daemon=True).start()
-    return job
+    res = upload_catalog(catalog_csv, base_url=chat_ui_url, headless=headless, skip_invalid=False,
+                         screenshot_dir=catalog_csv.parent, log=log)
+    log(f"Upload result: {res['message']}")
+    if not res["ok"]:
+        raise RuntimeError(res["message"])
+    active = res.get("products")
+    if active is not None and active != products:
+        log(f"Warning: the chat app reports {active} active products; the catalog has {products}")
+    return res

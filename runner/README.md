@@ -1,14 +1,15 @@
 # Conversation runner
 
-Python runner for stages 4–6 of the Knovia Cart evaluation pipeline:
+Python runner for steps 5–7 of the Knovia Cart evaluation pipeline. The dashboard starts it
+for each shop (`server/jobs.py`) after the dataset steps; it also runs on its own:
 
 | # | Stage | Status | Output |
 |---|---|---|---|
-| 4 | Chat run: type every `Customer:` line of `<dataset>_qa.txt` in the chat UI, download the conversation (Playwright) | **built** | `conversation.json` |
-| 5 | Evaluate through the evaluator's HTTP API | **built** | `evaluation.json`, `.csv`, `_report.pdf` |
-| 6 | Report: the run's summary, compared with the previous run | **built** | `summary.json`, `summary.md` |
+| 5 | Chat run: type every `Customer:` line of `<dataset>_qa.txt` in the chat UI, download the conversation (Playwright) | **built** | `conversation.json` |
+| 6 | Evaluate through the evaluator's HTTP API | **built** | `evaluation.json`, `.csv`, `_report.pdf` |
+| 7 | Report: the run's summary, compared with the previous run | **built** | `summary.json`, `summary.md` |
 
-Stages 1–3 (scrape, Q&A file, load catalog) are the dataset part. They hand over
+Steps 1–4 (scrape, format, Q&A file, activate catalog) are the dataset part (`Automate_upto_catalog/`). They hand over
 `data/datasets/<dataset>/<dataset>_qa.txt` (and `<dataset>.csv`, e.g.
 `kanademono/kanademono_qa.txt` and `kanademono/kanademono.csv`) and leave the shop's catalog active in
 the chat app; the rules and a self-check are in the root README's
@@ -21,7 +22,7 @@ cd runner
 py -3.14 -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install -e ".[dev]"
-python -m playwright install chromium   # needed from stage 3/4 on
+python -m playwright install chromium   # needed for step 5 (chat)
 ```
 
 ## Run
@@ -58,7 +59,7 @@ data/runs/<shop>/<run_id>/       one run (git-ignored): run.json, run.log, conve
 `run.json` is rewritten after every change, and the dashboard reads it. Its stage ids
 and status values match `dashboard/src/eval/types.ts`.
 
-## Stage 4: chat run
+## Step 5: chat run
 
 - A fresh browser context per run (chats live in `localStorage`). Headless: page size
   1440×900, so the sidebar's **New chat** is visible. `--headed`: a maximized window
@@ -85,7 +86,7 @@ and status values match `dashboard/src/eval/types.ts`.
 - Tests use `tests/fixtures/fake_chat.html`, a stand-in page with the same labels. They
   never contact the real chat app.
 
-## Stage 5: evaluate
+## Step 6: evaluate
 
 Calls the evaluator's HTTP API (described at `<evaluator>/openapi.json`), no browser:
 `GET /api/health` → `POST /api/upload` (`conversation.json`) → `POST /api/uploads/{id}/answer-key`
@@ -99,7 +100,7 @@ until `completed` → `GET /api/results/{run_id}/export?format=json|csv|pdf`.
 - Rate-limited turns count as fails on the evaluator; the log names them.
 - Tests use a fake evaluator (`httpx.MockTransport`) and never contact the real one.
 
-## Stage 6: report
+## Step 7: report
 
 Reads `run.json` and `evaluation.json` (no calls) and writes `summary.json` (for the
 dashboard) and `summary.md` (to read): the result, the chat counts and answer times, every

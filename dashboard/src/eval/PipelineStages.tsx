@@ -1,23 +1,21 @@
 import type { ReactNode } from "react";
 import { CheckIcon, FileIcon, XIcon } from "../components/icons";
-import { formatDuration } from "./logic";
-import { STAGES } from "./mockData";
+import { STAGES, formatDuration, stageSeconds } from "./logic";
 import { StageStatusBadge } from "./StatusBadges";
 import type { StageDef, StageId, StageState, StageStatus } from "./types";
 
 interface Props {
   stages: Record<StageId, StageState>;
-  selected: StageId;
+  selected: StageId | null;
   onSelect: (id: StageId) => void;
+  /** Unix seconds, for the time a running stage has taken so far. */
+  now: number;
 }
 
-const FINISHED: StageStatus[] = ["done", "ready", "skipped"];
-
-/** The six stages of one run: dataset (scraper and Q&A scripts) → handover → conversation runner. */
-export function PipelineStages({ stages, selected, onSelect }: Props) {
+/** The seven stages of one shop: build the dataset (1–4), then test the chatbot (5–7). */
+export function PipelineStages({ stages, selected, onSelect, now }: Props) {
   const dataset = STAGES.filter((s) => s.part === "dataset");
-  const runner = STAGES.filter((s) => s.part === "runner");
-  const handover = connectorState(stages.qa.status, stages.load.status);
+  const test = STAGES.filter((s) => s.part === "test");
 
   const cards = (list: StageDef[]) =>
     list.map((stage, i) => {
@@ -29,6 +27,7 @@ export function PipelineStages({ stages, selected, onSelect }: Props) {
           state={stages[stage.id]}
           selected={selected === stage.id}
           onSelect={onSelect}
+          now={now}
           connector={next ? connectorState(stages[stage.id].status, stages[next.id].status) : null}
         />
       );
@@ -36,25 +35,15 @@ export function PipelineStages({ stages, selected, onSelect }: Props) {
 
   return (
     <div className="overflow-x-auto pb-1">
-      <div className="flex min-w-max items-stretch gap-3 lg:min-w-0">
-        <Group title="Dataset" note="scraper + Q&A scripts" narrow active={isActive(stages, dataset)}>
+      <div className="flex min-w-max items-stretch gap-2 lg:min-w-0">
+        <Group title="Build the dataset" note="your scraper + Q&A generator" active={isActive(stages, dataset)} grow={4}>
           {cards(dataset)}
         </Group>
-
-        <div className="flex w-16 shrink-0 flex-col items-center justify-center text-center">
-          <span
-            className={`text-[11px] font-medium tracking-wide uppercase transition-colors duration-500 ${
-              handover === "flowing" ? "text-brand-600" : handover === "passed" ? "text-emerald-600" : "text-slate-400"
-            }`}
-          >
-            Handover
-          </span>
-          <Connector state={handover} className="my-1 w-full" />
-          <span className="text-[11px] text-slate-500">qa.txt + CSV</span>
+        <div className="flex w-8 shrink-0 items-center">
+          <Connector state={connectorState(stages.load.status, stages.chat.status)} className="w-full" />
         </div>
-
-        <Group title="Conversation runner" note="Playwright on the chat UI" active={isActive(stages, runner)}>
-          {cards(runner)}
+        <Group title="Test the chatbot" note="runner + evaluator" active={isActive(stages, test)} grow={3}>
+          {cards(test)}
         </Group>
       </div>
     </div>
@@ -63,15 +52,10 @@ export function PipelineStages({ stages, selected, onSelect }: Props) {
 
 type ConnectorState = "idle" | "flowing" | "passed" | "blocked";
 
-/**
- * A connector flows while the stage after it runs, and turns green once the run has
- * passed it. Before a run ("ready" → "pending") it stays grey.
- */
 function connectorState(from: StageStatus, to: StageStatus): ConnectorState {
-  const fromDone = FINISHED.includes(from);
-  if (to === "running" && fromDone) return "flowing";
-  if (from === "failed" || to === "failed") return "blocked";
-  if (from === "done" || from === "skipped") return to === "pending" ? "idle" : "passed";
+  if (to === "running" && from === "done") return "flowing";
+  if (from === "failed" || to === "failed" || from === "stopped" || to === "stopped") return "blocked";
+  if (from === "done") return to === "pending" || to === "skipped" ? "idle" : "passed";
   return "idle";
 }
 
@@ -83,7 +67,6 @@ function Connector({ state, className = "" }: { state: ConnectorState; className
   return (
     <span aria-hidden="true" className={`relative block h-0.5 overflow-hidden rounded-full ${className}`}>
       <span className="absolute inset-0 bg-slate-200" />
-      {/* Green fill sweeps in from the left once the step is passed. */}
       <span
         className={`absolute inset-0 origin-left bg-emerald-400 transition-transform duration-500 ease-out motion-reduce:transition-none ${
           state === "passed" ? "scale-x-100" : "scale-x-0"
@@ -95,21 +78,14 @@ function Connector({ state, className = "" }: { state: ConnectorState; className
   );
 }
 
-function Group(props: {
-  title: string;
-  note: string;
-  /** Two stages instead of four: half the width on large screens. */
-  narrow?: boolean;
-  /** A stage of this group is running: tint the group. */
-  active: boolean;
-  children: ReactNode;
-}) {
+function Group(props: { title: string; note: string; active: boolean; grow: number; children: ReactNode }) {
   return (
     <section
       aria-label={props.title}
-      className={`flex flex-col rounded-2xl border p-3 transition-colors duration-500 ${
+      style={{ flexGrow: props.grow }}
+      className={`flex basis-0 flex-col rounded-2xl border p-3 transition-colors duration-500 ${
         props.active ? "border-brand-200 bg-brand-50/50" : "border-slate-200 bg-slate-50/60"
-      } ${props.narrow ? "lg:flex-[2]" : "lg:flex-[4]"}`}
+      }`}
     >
       <p className="mb-2 flex items-baseline gap-2 px-1 text-xs">
         <span className="font-semibold tracking-wide text-slate-700 uppercase">{props.title}</span>
@@ -125,15 +101,12 @@ function StageCard(props: {
   state: StageState;
   selected: boolean;
   onSelect: (id: StageId) => void;
+  now: number;
   connector: ConnectorState | null;
 }) {
   const { stage, state } = props;
-  const duration =
-    state.startedAt !== undefined && state.endedAt !== undefined
-      ? formatDuration(state.endedAt - state.startedAt)
-      : null;
+  const seconds = stageSeconds(state.started, state.finished, props.now);
   const running = state.status === "running";
-
   const frame = running
     ? "kc-pulse-ring ring-2 ring-brand-500"
     : state.status === "failed"
@@ -149,39 +122,36 @@ function StageCard(props: {
         onClick={() => props.onSelect(stage.id)}
         aria-pressed={props.selected}
         aria-current={running ? "step" : undefined}
-        className={`group flex h-full w-44 flex-col gap-2 rounded-xl p-3 text-left transition duration-200 ease-out hover:-translate-y-0.5 hover:shadow-md hover:ring-brand-300 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-500 active:translate-y-0 lg:w-auto lg:flex-1 motion-reduce:transition-none motion-reduce:hover:translate-y-0 ${frame} ${
+        title={state.error ?? state.note ?? stage.summary}
+        className={`group flex h-full w-40 flex-col gap-1.5 rounded-xl p-3 text-left transition duration-200 ease-out hover:-translate-y-0.5 hover:shadow-md focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-500 active:translate-y-0 lg:w-auto lg:flex-1 motion-reduce:transition-none motion-reduce:hover:translate-y-0 ${frame} ${
           props.selected ? "bg-brand-50 shadow-sm" : "bg-white"
         }`}
       >
         <span className="flex items-center gap-2">
           <StepNumber step={stage.step} status={state.status} />
-          <span className="min-w-0 truncate text-sm font-medium text-slate-900 transition-colors group-hover:text-brand-700">
+          <span className="min-w-0 truncate text-sm font-medium text-slate-900 group-hover:text-brand-700">
             {stage.title}
           </span>
         </span>
         <span className="text-xs text-slate-500">{stage.summary}</span>
         <span className="flex items-start gap-1 text-[11px] text-slate-500">
           <FileIcon className="mt-px size-3 shrink-0" />
-          <code className="break-words">{stage.output.replace("datasets/<shop>/", "")}</code>
+          <code className="break-words">{state.note ?? stage.output}</code>
         </span>
         <span className="mt-auto flex items-center justify-between gap-2 pt-1">
-          {/* Re-keyed on status so the badge animates in each time the state changes. */}
           <span key={state.status} className="kc-fade-up">
             <StageStatusBadge status={state.status} />
           </span>
-          {duration && (
-            <span key={duration} className="kc-fade-up text-[11px] text-slate-500 tabular-nums">
-              {duration}
-            </span>
+          {seconds !== null && (
+            <span className="text-[11px] text-slate-500 tabular-nums">{formatDuration(seconds)}</span>
           )}
         </span>
       </button>
-      {props.connector && <Connector state={props.connector} className="mx-1 w-4 shrink-0" />}
+      {props.connector && <Connector state={props.connector} className="mx-1 w-3 shrink-0" />}
     </li>
   );
 }
 
-/** The step number; becomes a check (pop) when done, an X when failed, pings while running. */
 function StepNumber({ step, status }: { step: number; status: StageStatus }) {
   const base =
     "flex size-6 shrink-0 items-center justify-center rounded-full text-xs font-semibold transition-colors duration-300";
@@ -199,12 +169,7 @@ function StepNumber({ step, status }: { step: number; status: StageStatus }) {
       </span>
     );
   }
-  const tone =
-    status === "running"
-      ? "bg-brand-600 text-white"
-      : status === "ready"
-        ? "bg-emerald-600 text-white"
-        : "bg-slate-200 text-slate-600 group-hover:bg-brand-100 group-hover:text-brand-700";
+  const tone = status === "running" ? "bg-brand-600 text-white" : "bg-slate-200 text-slate-600";
   return (
     <span className={`relative ${base} ${tone}`}>
       {status === "running" && (

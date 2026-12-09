@@ -2,9 +2,9 @@
   "version": "0.0.1",
   "configurations": [
     {
-      "name": "catalog-pipeline",
+      "name": "test-pipeline",
       "runtimeExecutable": "python",
-      "runtimeArgs": ["-m", "pipeline_app.server"],
+      "runtimeArgs": ["-c", "import os, runpy, sys; os.chdir('..'); sys.path.insert(0, os.getcwd()); runpy.run_module('server', run_name='__main__')"],
       "port": 5050
     }
   ]

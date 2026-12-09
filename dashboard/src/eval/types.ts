@@ -1,98 +1,131 @@
-// Types for the evaluation pipeline dashboard. UI only for now: nothing here talks to the runner.
+// Types of the server's API (server/app.py, server/jobs.py). The server runs each shop URL
+// through the dataset part (stages 1–4) and the runner (stages 5–7).
 
 export type Verdict = "pass" | "partial" | "fail";
 
-/** The six pipeline stages. Stages 1–2 build the dataset; 3–6 are the conversation runner. */
-export type StageId = "scrape" | "qa" | "load" | "chat" | "evaluate" | "report";
+/** The seven stages, in run order. */
+export type StageId = "scrape" | "format" | "qa" | "load" | "chat" | "evaluate" | "report";
 
-export type StageStatus =
-  | "ready" // input exists (dataset stages)
-  | "missing" // input not there yet (dataset stages)
-  | "pending"
-  | "running"
-  | "done"
-  | "failed"
-  | "skipped";
+export type StageStatus = "pending" | "running" | "done" | "failed" | "skipped" | "stopped";
 
 export interface StageDef {
   id: StageId;
   step: number;
   title: string;
-  /** Which half of the pipeline the stage belongs to. */
-  part: "dataset" | "runner";
-  /** One line under the title. */
+  part: "dataset" | "test";
+  /** What the stage does, in one line. */
   summary: string;
-  input: string;
+  /** What it produces. */
   output: string;
-  how: string;
-}
-
-export interface TurnOutcome {
-  verdict: Verdict;
-  score: number;
-}
-
-export interface Dataset {
-  id: string;
-  shop: string;
-  label: string;
-  products: number;
-  variants: number;
-  /** Customer lines from a reviewed qa.txt; null while the Q&A file does not exist yet. */
-  customerTurns: string[] | null;
-  /** How many turns stage 2 would generate when there is no qa.txt (demo). */
-  generateTurns: number;
-  /** Real evaluator results for this Q&A file, when a run was evaluated. */
-  knownOutcomes?: TurnOutcome[];
 }
 
 export interface StageState {
   status: StageStatus;
-  /** Milliseconds since the run started. */
-  startedAt?: number;
-  endedAt?: number;
-  error?: string;
+  /** Unix seconds. */
+  started: number | null;
+  finished: number | null;
+  note: string | null;
+  error: string | null;
 }
 
-export interface TurnState {
-  /** Seconds the bot took to answer; set once answered. */
-  seconds?: number;
-  outcome?: TurnOutcome;
-}
+export type TurnStatus = "pending" | "running" | "answered" | "rate_limited" | "timeout" | "failed";
 
-export type RunStatus = "idle" | "running" | "completed" | "failed" | "stopped";
-
-/** Where a run starts. "scrape" is the full one-button run (dataset stages + runner stages). */
-export type StartStage = Exclude<StageId, "report">;
-
-export interface RunOptions {
-  datasetId: string;
-  delaySeconds: number;
-  startFrom: StartStage;
+export interface Turn {
+  number: number;
+  customer: string;
+  status: TurnStatus;
+  seconds: number | null;
+  verdict: Verdict | null;
+  score: number | null;
+  reason: string | null;
 }
 
 export interface LogLine {
-  at: number;
+  t: number;
   stage: StageId;
   text: string;
-  tone?: "info" | "ok" | "error";
+  tone: "info" | "error";
 }
 
-export interface RunSummary {
+/** The evaluator's numbers for one run (summary.json → evaluation). */
+export interface Evaluation {
   turns: number;
   pass: number;
   partial: number;
   fail: number;
-  passRate: number;
-  avgScore: number;
-  medianScore: number;
+  pass_rate: number;
+  avg_score: number | null;
+  median_score: number | null;
+}
+
+/** summary.json → comparison: the previous run of the same shop with the same answer key. */
+export interface Comparison {
+  run_id: string;
+  pass_rate_before: number;
+  pass_rate_change: number;
+  net_steps: number;
+  trend: "same" | "within noise" | "better" | "worse";
+}
+
+export type ShopStatus = "queued" | "running" | "done" | "failed" | "stopped" | "skipped";
+
+export interface ShopRun {
+  url: string;
+  store: string;
+  dataset: string;
+  status: ShopStatus;
+  error: string | null;
+  stages: Record<StageId, StageState>;
+  log: LogLine[];
+  /** Label → path under data/, served at /files/<path>. */
+  files: Record<string, string>;
+  facts: { products?: number; in_stock?: number; qa_turns?: number; qa_source?: string };
+  run_id: string | null;
+  turns: Turn[];
+  result: { evaluation: Evaluation | null; comparison: Comparison | null } | null;
+}
+
+export type JobStatus = "running" | "done" | "partial" | "failed" | "stopped";
+
+export interface Job {
+  id: string;
+  status: JobStatus;
+  options: JobOptions;
+  started: number;
+  finished: number | null;
+  stop_requested: boolean;
+  shops: ShopRun[];
+}
+
+export interface JobOptions {
+  max_products: number;
+  /** Chat only the first N turns; null = all. */
+  turns: number | null;
+  headed: boolean;
+  new_qa: boolean;
+}
+
+export interface Status {
+  chat: {
+    ui_url: string;
+    api_url: string;
+    reachable: boolean;
+    model: string | null;
+    model_ready: boolean | null;
+    catalog_active: boolean;
+    products: number | null;
+  };
+  gemini: { configured: boolean; model: string };
+  evaluator: { configured: boolean; url: string | null; reachable: boolean };
 }
 
 export interface HistoryRow {
-  id: string;
-  date: string;
-  shop: string;
-  source: "manual" | "demo";
-  ref: string;
-  summary: RunSummary;
+  dataset: string;
+  run_id: string;
+  status: string;
+  started_at: string | null;
+  error: string | null;
+  turns: number;
+  evaluation: Evaluation | null;
+  files: Record<string, string>;
 }
