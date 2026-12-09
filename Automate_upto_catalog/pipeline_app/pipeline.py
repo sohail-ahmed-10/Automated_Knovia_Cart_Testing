@@ -18,10 +18,13 @@ from .conversation import generate_conversation
 from .formatter import format_catalog
 from . import settings
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parent.parent          # Automate_upto_catalog/
+REPO = ROOT.parent                                      # repository root
 SCRAPER = ROOT / "data scraping" / "scrape_shopify.py"
-OUTPUT = ROOT / "output"
-EXAMPLE_CONVERSATION = Path(__file__).resolve().parent / "examples" / "kurand_new_year_conversation.txt"
+# The dataset hand-over in the repository README: data/datasets/<dataset>/<dataset>.csv
+# and <dataset>_qa.txt. data/ is git-ignored.
+OUTPUT = REPO / "data" / "datasets"
+EXAMPLE_CONVERSATION = Path(__file__).resolve().parent / "examples" / "format_example_qa.txt"
 
 STEPS = ["scrape", "format", "conversation", "upload"]
 
@@ -33,15 +36,23 @@ def normalize_store(url: str) -> str:
     return s[4:] if s.startswith("www.") else s
 
 
-def slug(store: str) -> str:
-    return re.sub(r"[^a-z0-9]+", "_", store).strip("_")
+HOST_PREFIXES = ("www", "shop", "store", "online", "onlinestore", "jp", "en")
+
+
+def dataset_name(store: str) -> str:
+    """Dataset folder name: lower-case letters, digits, - and _ (kurand.jp -> kurand,
+    shop.ippodo-tea.co.jp -> ippodo-tea)."""
+    labels = store.split(".")
+    while len(labels) > 2 and labels[0] in HOST_PREFIXES:
+        labels = labels[1:]
+    return re.sub(r"[^a-z0-9_-]+", "-", labels[0]).strip("-_") or "shop"
 
 
 class StoreRun:
     def __init__(self, url):
         self.url = url
         self.store = normalize_store(url)
-        self.slug = slug(self.store)
+        self.slug = dataset_name(self.store)
         self.steps = {s: "pending" for s in STEPS}
         self.logs = []
         self.files = {}
@@ -108,11 +119,16 @@ def process_store(run: StoreRun, opts):
 
     out_dir = OUTPUT / run.slug
     out_dir.mkdir(parents=True, exist_ok=True)
+    # data/ must never be committed. main's .gitignore covers it; this keeps it out of Git
+    # even on a branch without that file (it ignores everything, including itself).
+    guard = REPO / "data" / ".gitignore"
+    if not guard.exists():
+        guard.write_text("*\n", encoding="utf-8")
 
     products_csv = run_step(run, "scrape", lambda: scrape(run, opts["max_products"], log))
     run.files["raw_products"] = str(products_csv.relative_to(OUTPUT)).replace("\\", "/")
 
-    upload_csv = out_dir / f"{run.slug}_products_upload.csv"
+    upload_csv = out_dir / f"{run.slug}.csv"
 
     def do_format():
         rows, report = format_catalog(products_csv, upload_csv, run.store)
@@ -126,9 +142,14 @@ def process_store(run: StoreRun, opts):
     run_step(run, "format", do_format)
     run.files["upload_csv"] = f"{run.slug}/{upload_csv.name}"
 
-    conv_txt = out_dir / f"{run.slug}_conversation.txt"
+    conv_txt = out_dir / f"{run.slug}_qa.txt"
 
     def do_conversation():
+        if conv_txt.exists():
+            # keep the previous Q&A file (it may have been reviewed by hand)
+            backup = conv_txt.with_name(f"{run.slug}_qa.{time.strftime('%Y%m%d_%H%M%S')}.bak.txt")
+            conv_txt.replace(backup)
+            log(f"Previous Q&A file kept as {backup.name}")
         info = generate_conversation(upload_csv, conv_txt, run.store, EXAMPLE_CONVERSATION,
                                      use_llm=opts["use_llm"], api_key=settings.gemini_api_key(),
                                      model=settings.gemini_model(), log=log)

@@ -82,7 +82,7 @@
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 const STEP_LABEL = { scrape:"Scrape", format:"Format CSV", conversation:"Conversation", upload:"Upload & activate" };
-const FILE_LABEL = { upload_csv:"Formatted CSV", conversation:"Conversation", raw_products:"Raw scrape", upload_screenshot:"Upload screenshot" };
+const FILE_LABEL = { upload_csv:"Catalog CSV", conversation:"Q&A file", raw_products:"Raw scrape", upload_screenshot:"Upload screenshot" };
 let polling = null, openLogs = new Set();
 
 async function refreshStatus() {

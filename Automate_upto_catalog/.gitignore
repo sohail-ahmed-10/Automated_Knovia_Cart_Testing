@@ -2,3 +2,5 @@ output/
 __pycache__/
 *.pyc
 .env
+# scraped shop data: internal only, never committed (see the repository README)
+data scraping/data/
