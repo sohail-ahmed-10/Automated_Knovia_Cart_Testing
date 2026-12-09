@@ -1,0 +1,11 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "catalog-pipeline",
+      "runtimeExecutable": "python",
+      "runtimeArgs": ["-m", "pipeline_app.server"],
+      "port": 5050
+    }
+  ]
+}
