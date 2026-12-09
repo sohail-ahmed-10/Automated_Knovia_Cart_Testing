@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { CheckIcon, FileIcon, XIcon } from "../components/icons";
-import { STAGES, formatDuration, stageSeconds } from "./logic";
+import { STAGES, evalPhaseLabel, formatDuration, stageSeconds } from "./logic";
 import { StageStatusBadge } from "./StatusBadges";
 import type { StageDef, StageId, StageState, StageStatus } from "./types";
 
@@ -107,6 +107,8 @@ function StageCard(props: {
   const { stage, state } = props;
   const seconds = stageSeconds(state.started, state.finished, props.now);
   const running = state.status === "running";
+  // Step 6 while the evaluator works: its phase instead of the output files, and a bar.
+  const progress = running && state.progress ? state.progress : null;
   const frame = running
     ? "kc-pulse-ring ring-2 ring-brand-500"
     : state.status === "failed"
@@ -134,10 +136,27 @@ function StageCard(props: {
           </span>
         </span>
         <span className="text-xs text-slate-500">{stage.summary}</span>
-        <span className="flex items-start gap-1 text-[11px] text-slate-500">
-          <FileIcon className="mt-px size-3 shrink-0" />
-          <code className="break-words">{state.note ?? stage.output}</code>
-        </span>
+        {progress ? (
+          <span className="flex flex-col gap-1">
+            <span className="flex items-baseline justify-between gap-2 text-[11px] font-medium text-brand-700">
+              <span key={progress.phase} className="kc-fade-up min-w-0 truncate">
+                {evalPhaseLabel(progress)}
+              </span>
+              <span className="tabular-nums">{progress.percent}%</span>
+            </span>
+            <span className="h-1 overflow-hidden rounded-full bg-brand-100" aria-hidden="true">
+              <span
+                className="block h-full rounded-full bg-brand-500 transition-[width] duration-700 ease-out"
+                style={{ width: `${Math.min(100, Math.max(0, progress.percent))}%` }}
+              />
+            </span>
+          </span>
+        ) : (
+          <span className="flex items-start gap-1 text-[11px] text-slate-500">
+            <FileIcon className="mt-px size-3 shrink-0" />
+            <code className="break-words">{state.note ?? stage.output}</code>
+          </span>
+        )}
         <span className="mt-auto flex items-center justify-between gap-2 pt-1">
           <span key={state.status} className="kc-fade-up">
             <StageStatusBadge status={state.status} />

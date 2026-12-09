@@ -5,6 +5,7 @@ no browser, no LLM, no evaluator."""
 
 from __future__ import annotations
 
+import json
 import sys
 import threading
 import time
@@ -161,3 +162,226 @@ def test_history_lists_runs_newest_first(data):
     assert rows[0]["dataset"] == "kurand" and rows[0]["status"] == "completed"
     assert rows[0]["evaluation"]["pass"] == 2
     assert "evaluation_report.pdf" in rows[0]["files"]
+
+
+# --- live turn states while the runner works --------------------------------------------
+
+def test_a_rate_limited_turn_ends_as_not_tested(data, monkeypatch):
+    monkeypatch.setenv("FAKE_RUNNER_MODE", "rate_limit")
+    job = make(FakeSteps(data)).start(["kurand.jp"], OPTIONS, wait=True)
+
+    shop = job.shops[0]
+    assert job.status == "done"
+    assert [t["status"] for t in shop.turns] == ["answered", "rate_limited", "answered"]
+    assert shop.turns[1]["seconds"] is None  # a refusal's time is not an answer time
+    assert shop.pause is None
+
+
+def follower(tmp_path, numbers=(1, 2, 3)):
+    shop = jobs.ShopRun("kurand.jp", FakeSteps(tmp_path))
+    shop.turns = [{"number": n, "customer": f"q{n}", "status": "pending", "seconds": None,
+                   "verdict": None, "score": None, "reason": None} for n in numbers]
+    run_json = tmp_path / "run.json"
+    return shop, run_json, jobs._RunnerOutput(shop, run_json=lambda: run_json)
+
+
+def statuses(shop):
+    return [t["status"] for t in shop.turns]
+
+
+@pytest.mark.parametrize("line, status", [
+    ("  refused by a rate limit; the answer was not tested", "rate_limited"),
+    ("  no answer within 120 s; stopped", "timeout"),
+    ("  the line was not sent (the message box still holds it)", "failed"),
+])
+def test_a_turn_without_an_answer_stops_showing_as_answering(tmp_path, line, status):
+    shop, _, out = follower(tmp_path)
+    out.line("turn 1/3 (qa turn 1): q1")
+    assert statuses(shop)[0] == "running"
+    out.line(line)
+    assert statuses(shop) == [status, "pending", "pending"]
+    out.line("turn 2/3 (qa turn 2): q2")
+    assert statuses(shop) == [status, "running", "pending"]
+
+
+def test_cool_down_is_shown_until_the_next_turn(tmp_path):
+    shop, _, out = follower(tmp_path)
+    out.line("turn 1/3 (qa turn 1): q1")
+    out.line("  waited 4 s (at most 4 lines per minute)")
+    out.line("  refused by a rate limit; the answer was not tested")
+    assert shop.pause is None
+    out.line("  slowing down to at most 3 lines per minute for the rest of the run")
+    before = time.time()
+    out.line("  cooling down 60 s before the next line")
+    assert shop.pause["reason"] == "rate_limit" and shop.pause["limit"] == 3
+    assert shop.pause["seconds"] == 60 and before + 59 <= shop.pause["until"] <= time.time() + 60
+    assert shop.to_dict()["pause"] == shop.pause
+    out.line("turn 2/3 (qa turn 2): q2")
+    assert shop.pause is None
+
+
+def test_cool_down_without_a_slow_down_names_the_current_pace(tmp_path):
+    shop, _, out = follower(tmp_path)
+    out.line("turn 1/3 (qa turn 1): q1")
+    out.line("  waited 12 s (at most 1 lines per minute)")
+    out.line("  refused by a rate limit; the answer was not tested")
+    out.line("  cooling down 60 s before the next line")
+    assert shop.pause["limit"] == 1
+    out.line("stage chat: failed: 3 turns in a row failed")
+    assert shop.pause is None
+
+
+def test_finished_turns_are_taken_from_run_json_at_each_new_turn(tmp_path):
+    shop, run_json, out = follower(tmp_path)
+    out.line("turn 1/3 (qa turn 1): q1")
+    out.line("  an unexpected line instead of the refusal message")
+    assert statuses(shop)[0] == "running"
+    run_json.write_text(json.dumps({"turns": [
+        {"number": 1, "status": "rate_limited", "seconds": 0.9},
+        {"number": 2, "status": "running", "seconds": None},
+        {"number": 3, "status": "pending", "seconds": None},
+    ]}), encoding="utf-8")
+    out.line("turn 2/3 (qa turn 2): q2")
+    assert statuses(shop) == ["rate_limited", "running", "pending"]
+    assert shop.turns[0]["seconds"] is None
+
+
+def test_an_unreadable_run_json_is_skipped(tmp_path):
+    shop, run_json, out = follower(tmp_path)
+    run_json.write_text('{"turns": [', encoding="utf-8")  # half-written
+    out.line("turn 1/3 (qa turn 1): q1")
+    out.line("  answered in 2.0 s")
+    out.line("turn 2/3 (qa turn 2): q2")
+    assert statuses(shop) == ["answered", "running", "pending"]
+    assert shop.turns[0]["seconds"] == 2.0
+
+
+# --- step 6: the evaluator's progress ---------------------------------------------------
+
+def test_a_full_run_ends_with_the_evaluator_progress_complete(data):
+    job = make(FakeSteps(data)).start(["kurand.jp"], OPTIONS, wait=True)
+
+    progress = job.shops[0].stages["evaluate"]["progress"]
+    assert progress["run_id"] == "a104f7c5c31d" and progress["upload_id"] == "6ad1999b4ff6"
+    assert progress["phase"] == "export" and progress["percent"] == 100 and progress["saved"] is True
+    assert job.shops[0].stages["chat"]["progress"] is None
+
+
+def evaluating(tmp_path):
+    shop, _, out = follower(tmp_path)
+    out.line("stage chat: done")
+    out.line("stage evaluate: started")
+    return shop, out, lambda: shop.stages["evaluate"]["progress"]
+
+
+def test_evaluator_lines_become_progress(tmp_path):
+    shop, out, progress = evaluating(tmp_path)
+    assert progress()["phase"] == "upload" and progress()["percent"] == 0
+
+    out.line("uploaded conversation.json: upload 6ad1999b4ff6, 20 turns (export format)")
+    out.line("evaluation a104f7c5c31d started")
+    assert progress()["turns"] == 20 and progress()["run_id"] == "a104f7c5c31d"
+    assert progress()["phase"] == "model" and progress()["state"] == "queued"
+
+    out.line("  evaluator: running 15% Loading NLI model")
+    assert progress()["phase"] == "model" and progress()["percent"] == 15
+    assert progress()["first_percent"] == 15 and progress()["first_at"] is not None
+
+    out.line("  evaluator: running 46% LLM judge graded 12/20 turns")
+    assert (progress()["phase"], progress()["done"], progress()["total"]) == ("judge", 12, 20)
+    assert progress()["message"] == "LLM judge graded 12/20 turns"
+    assert progress()["first_percent"] == 15  # the pace is measured from the first percentage
+
+    out.line("  evaluator: running 62% Scored 1/20 turns")
+    assert (progress()["phase"], progress()["done"]) == ("score", 1)
+
+    out.line("  evaluator: running 70% Writing flow scores")  # unknown: phase stays, message shown
+    assert progress()["phase"] == "score" and progress()["percent"] == 70
+    assert progress()["message"] == "Writing flow scores"
+
+    out.line("  evaluator: completed 100% ")
+    assert progress()["phase"] == "export" and progress()["message"] is None
+    out.line("saved evaluation.json, evaluation.csv, evaluation_report.pdf")
+    assert progress()["saved"] is True
+    assert all(line["stage"] == "evaluate" for line in shop.log[-9:])
+
+
+def test_saved_conversation_in_the_chat_stage_is_not_evaluator_progress(tmp_path):
+    shop, _, out = follower(tmp_path)
+    out.line("stage chat: started")
+    out.line("saved conversation.json (the UI named it conversation_x.json)")
+    out.line("  evaluator: running 15% Loading NLI model")
+    assert shop.stages["evaluate"]["progress"] is None
+
+
+# --- deleting a run from the history ----------------------------------------------------
+
+def make_run_dir(data, dataset="kurand", run_id="2026-12-09_151413", status="completed"):
+    run_dir = data / "runs" / dataset / run_id
+    run_dir.mkdir(parents=True)
+    (run_dir / "run.json").write_text(json.dumps({"status": status, "turns": []}), encoding="utf-8")
+    (run_dir / "evaluation.json").write_text("{}", encoding="utf-8")
+    return run_dir
+
+
+def test_delete_run_removes_the_folder_and_its_history_row(data):
+    keep = make_run_dir(data, run_id="2026-12-09_120000")
+    gone = make_run_dir(data)
+    assert len(jobs.list_runs()) == 2
+
+    jobs.delete_run("kurand", "2026-12-09_151413", None)
+
+    assert not gone.exists() and keep.exists()
+    assert [r["run_id"] for r in jobs.list_runs()] == ["2026-12-09_120000"]
+    assert not any(p.name.startswith(".deleting") for p in (data / "runs").iterdir())
+
+
+@pytest.mark.parametrize("dataset, run_id", [
+    ("kurand", "2026-12-09_999999"),   # no such run
+    ("..", "runs"),                    # outside data/runs
+    ("kurand", ".."),
+    ("kurand", "a b"),
+])
+def test_delete_run_refuses_what_is_not_a_run(data, dataset, run_id):
+    make_run_dir(data)
+    with pytest.raises(jobs.RunNotFound):
+        jobs.delete_run(dataset, run_id, None)
+    assert len(jobs.list_runs()) == 1
+
+
+def test_delete_run_refuses_the_run_going_now(data):
+    run_dir = make_run_dir(data, status="running")
+    job = jobs.Job(["kurand.jp"], OPTIONS, FakeSteps(data))
+    job.shops[0].status, job.shops[0].run_id = "running", run_dir.name
+
+    with pytest.raises(jobs.RunBusy):
+        jobs.delete_run("kurand", run_dir.name, job)
+    assert run_dir.exists()
+    job.status = "done"
+    jobs.delete_run("kurand", run_dir.name, job)  # once the job is over it can go
+    assert not run_dir.exists()
+
+
+def test_a_refused_move_leaves_the_run_whole(data, monkeypatch):
+    run_dir = make_run_dir(data)
+
+    def busy(self, target):
+        raise PermissionError(32, "The process cannot access the file because it is being used by another process")
+
+    monkeypatch.setattr(jobs.Path, "rename", busy)
+    with pytest.raises(jobs.RunBusy, match="open in another program"):
+        jobs.delete_run("kurand", run_dir.name, None)
+    assert (run_dir / "run.json").is_file() and (run_dir / "evaluation.json").is_file()
+
+
+def test_delete_route(data, monkeypatch):
+    from server import app as server_app
+
+    monkeypatch.setattr(server_app.pipeline, "job", None)
+    make_run_dir(data)
+    client = server_app.app.test_client()
+
+    response = client.delete("/api/runs/kurand/2026-12-09_151413")
+    assert response.status_code == 200 and response.get_json() == {"deleted": "kurand/2026-12-09_151413"}
+    assert client.delete("/api/runs/kurand/2026-12-09_151413").status_code == 404
+    assert client.get("/api/runs").get_json() == []

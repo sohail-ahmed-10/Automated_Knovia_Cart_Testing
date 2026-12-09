@@ -1,5 +1,5 @@
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
-import { AlertIcon, CheckIcon, DownloadIcon, PlayIcon, StopIcon, XIcon } from "../components/icons";
+import { AlertIcon, CheckIcon, DownloadIcon, ExternalLinkIcon, PlayIcon, StopIcon, XIcon } from "../components/icons";
 import { fileUrl, usePipeline } from "./api";
 import {
   STAGES,
@@ -7,11 +7,14 @@ import {
   activeTurnIndex,
   currentStage,
   defaultShopIndex,
+  documentTitle,
+  evalPercent,
   formatDuration,
   formatPercent,
   parseUrls,
   stagesDone,
 } from "./logic";
+import { EvalProgressPanel } from "./EvalProgressPanel";
 import { PipelineStages } from "./PipelineStages";
 import { ResultPanel } from "./ResultPanel";
 import { RunHistory } from "./RunHistory";
@@ -26,7 +29,7 @@ const URLS_KEY = "kc-pipeline-urls";
  * Q&A file, activate the catalog in the chat app, chat, evaluate, report. Then the next URL.
  */
 export function EvalPipelinePage() {
-  const { job, status, history, error, start, stop } = usePipeline();
+  const { job, status, history, error, start, stop, deleteRun } = usePipeline();
   const running = job?.status === "running";
 
   return (
@@ -44,9 +47,9 @@ export function EvalPipelinePage() {
         <div className="mx-auto max-w-7xl space-y-6 px-4 py-6">
           {error && <Banner tone="error">{error}</Banner>}
           <NewRun running={running} status={status} start={start} stop={stop} stopping={!!job?.stop_requested} />
-          {job && <JobView job={job} />}
+          {job && <JobView job={job} evaluatorUrl={status?.evaluator.url ?? null} />}
           <Card title="Run history" subtitle="Every chatbot test, newest first, with the evaluator's report.">
-            <RunHistory rows={history} />
+            <RunHistory rows={history} onDelete={deleteRun} running={running} />
           </Card>
         </div>
       </main>
@@ -75,23 +78,42 @@ function ServiceChips({ status }: { status: Status | null }) {
       <Chip
         ok={evaluator.configured && evaluator.reachable}
         label={!evaluator.configured ? "Evaluator: not set" : evaluator.reachable ? "Evaluator: ready" : "Evaluator: unreachable"}
-        title={evaluator.url ?? "Set KC_EVALUATOR_URL in runner/.env"}
+        title={evaluator.url ? `Open the evaluator: ${evaluator.url}` : "Set KC_EVALUATOR_URL in runner/.env"}
+        href={evaluator.url ?? undefined}
       />
     </ul>
   );
 }
 
-function Chip({ ok, warn, label, title }: { ok: boolean; warn?: boolean; label: string; title: string }) {
+function Chip({ ok, warn, label, title, href }: { ok: boolean; warn?: boolean; label: string; title: string; href?: string }) {
   const tone = ok
     ? "bg-emerald-50 text-emerald-700 ring-emerald-200"
     : warn
       ? "bg-amber-50 text-amber-800 ring-amber-200"
       : "bg-red-50 text-red-700 ring-red-200";
   const Icon = ok ? CheckIcon : warn ? AlertIcon : XIcon;
-  return (
-    <li title={title} className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 font-medium ring-1 ${tone}`}>
+  const body = (
+    <>
       <Icon className="size-3.5" />
       {label}
+      {href && <ExternalLinkIcon className="size-3 opacity-70" />}
+    </>
+  );
+  const chip = `inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 font-medium ring-1 ${tone}`;
+  return (
+    <li title={title} className={href ? undefined : chip}>
+      {href ? (
+        <a
+          href={href}
+          target="_blank"
+          rel="noopener noreferrer"
+          className={`${chip} transition hover:brightness-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-500`}
+        >
+          {body}
+        </a>
+      ) : (
+        body
+      )}
     </li>
   );
 }
@@ -229,7 +251,7 @@ function SetupNotes({ status }: { status: Status | null }) {
 
 // --- one job ------------------------------------------------------------------------------
 
-function JobView({ job }: { job: Job }) {
+function JobView({ job, evaluatorUrl }: { job: Job; evaluatorUrl: string | null }) {
   const running = job.status === "running";
   const [picked, setPicked] = useState<number | null>(null);
   const [stageFilter, setStageFilter] = useState<StageId | null>(null);
@@ -244,6 +266,14 @@ function JobView({ job }: { job: Job }) {
   }, [job.id]);
   const index = picked ?? defaultShopIndex(job);
   const shop = job.shops[Math.min(index, job.shops.length - 1)];
+
+  // Step 6 is running (or done, with step 7 writing the report): the live evaluation panel.
+  const evalLive =
+    shop.status === "running" &&
+    (shop.stages.evaluate.status === "running" || shop.stages.report.status === "running")
+      ? (shop.stages.evaluate.progress ?? null)
+      : null;
+  useDocumentTitle(job);
 
   const pick = (i: number) => {
     setPicked(i);
@@ -277,6 +307,8 @@ function JobView({ job }: { job: Job }) {
                 selected={selectedTurn}
                 onSelect={(i) => setSelectedTurn(i === selectedTurn ? null : i)}
                 running={running}
+                pause={shop.status === "running" ? shop.pause : null}
+                now={now}
               />
             ) : (
               <p className="text-sm text-slate-500">The questions appear here once step 3 has written the Q&A file.</p>
@@ -285,6 +317,14 @@ function JobView({ job }: { job: Job }) {
           <Card title="Result" subtitle="From the evaluator, compared with the previous run of this shop.">
             {shop.result?.evaluation ? (
               <ResultPanel evaluation={shop.result.evaluation} comparison={shop.result.comparison} />
+            ) : evalLive ? (
+              <EvalProgressPanel
+                progress={evalLive}
+                started={shop.stages.evaluate.started}
+                now={now}
+                evaluatorUrl={evaluatorUrl}
+                reporting={shop.stages.report.status === "running"}
+              />
             ) : (
               <p className="text-sm text-slate-500">
                 {shop.status === "running" || shop.status === "queued"
@@ -338,7 +378,9 @@ function shopLine(shop: ShopRun): string {
     case "skipped":
       return "not run";
     case "running":
-      return stage ? `step ${stage.step} of 7 · ${stage.title}` : "starting";
+      return stage
+        ? `step ${stage.step} of 7 · ${stage.title}${evalPercent(shop) !== null ? ` · ${evalPercent(shop)}%` : ""}`
+        : "starting";
     case "done":
       return ev ? `${formatPercent(ev.pass_rate)} pass` : "done";
     case "failed":
@@ -485,6 +527,21 @@ function LogPanel({ shop, filter, onClear }: { shop: ShopRun; filter: StageId | 
 }
 
 // --- small pieces -------------------------------------------------------------------------
+
+/** The browser tab follows the run ("(62%) Knovia Cart · Test pipeline"). */
+function useDocumentTitle(job: Job) {
+  const base = useRef(document.title);
+  const title = documentTitle(job, base.current);
+  useEffect(() => {
+    document.title = title;
+  }, [title]);
+  useEffect(() => {
+    const original = base.current;
+    return () => {
+      document.title = original;
+    };
+  }, []);
+}
 
 /** Unix seconds, updated every second while `ticking`. */
 function useNow(ticking: boolean): number {

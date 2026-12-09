@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -23,6 +24,10 @@ STAGE_IDS: tuple[StageId, ...] = ("scrape", "qa", "load", "chat", "evaluate", "r
 #: The stages this runner carries out. Scrape, Q&A file and load catalog belong to the
 #: dataset part; the runner records them as ready / missing.
 RUNNER_STAGES: tuple[StageId, ...] = ("chat", "evaluate", "report")
+
+#: Saving run.json: tries of the final replace, and the wait between them (2 s in all).
+REPLACE_ATTEMPTS = 40
+REPLACE_RETRY_S = 0.05
 
 
 def now_iso() -> str:
@@ -90,7 +95,17 @@ class RunJournal:
     def save(self) -> None:
         tmp = self.path.with_suffix(".json.tmp")
         tmp.write_text(json.dumps(self.record.to_dict(), ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        os.replace(tmp, self.path)  # readers never see a half-written file
+        # Readers never see a half-written file. On Windows the replace fails while another
+        # process (the dashboard server, an editor, a virus scanner) has run.json open for a
+        # moment, so try again briefly instead of failing the run.
+        for attempt in range(REPLACE_ATTEMPTS):
+            try:
+                os.replace(tmp, self.path)
+                return
+            except PermissionError:
+                if attempt == REPLACE_ATTEMPTS - 1:
+                    raise
+                time.sleep(REPLACE_RETRY_S)
 
     def stage(self, stage_id: StageId) -> StageRecord:
         return self.record.stages[stage_id]

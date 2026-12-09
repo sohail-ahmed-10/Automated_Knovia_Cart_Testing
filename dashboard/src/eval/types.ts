@@ -26,6 +26,32 @@ export interface StageState {
   finished: number | null;
   note: string | null;
   error: string | null;
+  /** Step 6 only, while the evaluator works. */
+  progress?: EvalProgress | null;
+}
+
+export type EvalPhase = "upload" | "model" | "judge" | "score" | "export";
+
+/** The evaluator's progress (server: stages.evaluate.progress, from the runner's log). */
+export interface EvalProgress {
+  phase: EvalPhase;
+  /** The evaluator's own state: uploading, queued, running, completed. */
+  state: string;
+  percent: number;
+  /** The evaluator's message, e.g. "LLM judge graded 3/20 turns". */
+  message: string | null;
+  /** "k of n turns" for the judge and score phases. */
+  done: number | null;
+  total: number | null;
+  turns: number | null;
+  upload_id: string | null;
+  run_id: string | null;
+  /** First status with a percentage above 0 (epoch seconds), for the time left. */
+  first_at: number | null;
+  first_percent: number | null;
+  updated: number;
+  /** The evaluator's files are saved in the run folder. */
+  saved: boolean;
 }
 
 export type TurnStatus = "pending" | "running" | "answered" | "rate_limited" | "timeout" | "failed";
@@ -83,6 +109,17 @@ export interface ShopRun {
   run_id: string | null;
   turns: Turn[];
   result: { evaluation: Evaluation | null; comparison: Comparison | null } | null;
+  /** The chat is paused after a rate limit; null otherwise. */
+  pause?: ChatPause | null;
+}
+
+/** A cool-down after a rate-limit refusal (server: ShopRun.pause). Times in epoch seconds. */
+export interface ChatPause {
+  reason: "rate_limit";
+  seconds: number;
+  until: number;
+  /** The pace for the rest of the run, in questions per minute, when known. */
+  limit: number | null;
 }
 
 export type JobStatus = "running" | "done" | "partial" | "failed" | "stopped";

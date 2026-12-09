@@ -62,23 +62,27 @@ def _evaluate(ctx: RunContext, api: EvaluatorClient, exported_turns: int, answer
     if health.get("status") != "ok":
         raise StageFailed(f"evaluator at {settings.evaluator_url} is not healthy: {health}")
 
-    upload = api.upload_conversation(run.conversation_json)
+    # The evaluator lists uploads by file name: name them after the dataset and the run,
+    # e.g. "kurand_2026-12-09_151413_conversation.json" (the files here keep their names).
+    uploaded_as = run.upload_name(run.conversation_json.name)
+    upload = api.upload_conversation(run.conversation_json, name=uploaded_as)
     upload_id = upload.get("upload_id")
     if not upload_id:
         raise StageFailed(f"the evaluator returned no upload_id: {upload}")
     stats = upload.get("stats") or {}
-    log.info("uploaded %s: upload %s, %s turns (%s format)", run.conversation_json.name, upload_id,
+    log.info("uploaded %s: upload %s, %s turns (%s format)", uploaded_as, upload_id,
              stats.get("turns"), stats.get("format"))
     if stats.get("turns") is not None and stats["turns"] != exported_turns:
         log.warning("the evaluator read %s turns, conversation.json has %d", stats["turns"], exported_turns)
 
-    api.set_answer_key(upload_id, run.root / answer_key_name)
+    api.set_answer_key(upload_id, run.root / answer_key_name, name=run.upload_name(answer_key_name))
     started = api.start_evaluation(upload_id)
     eval_id = started.get("id")
     if not eval_id:
         raise StageFailed(f"the evaluator started no run: {started}")
     ctx.journal.stage("evaluate").details.update(
-        {"evaluator_url": settings.evaluator_url, "upload_id": upload_id, "evaluator_run_id": eval_id}
+        {"evaluator_url": settings.evaluator_url, "upload_id": upload_id, "uploaded_as": uploaded_as,
+         "evaluator_run_id": eval_id}
     )
     ctx.journal.save()
     log.info("evaluation %s started", eval_id)
@@ -99,6 +103,7 @@ def _evaluate(ctx: RunContext, api: EvaluatorClient, exported_turns: int, answer
     details = {
         "evaluator_url": settings.evaluator_url,
         "upload_id": upload_id,
+        "uploaded_as": uploaded_as,
         "evaluator_run_id": eval_id,
         "answer_key": answer_key_name,
         "evaluator_message": status.get("message"),

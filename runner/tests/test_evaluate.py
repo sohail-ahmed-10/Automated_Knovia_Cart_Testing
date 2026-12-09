@@ -39,9 +39,11 @@ class FakeEvaluator:
             if self.fail_upload:
                 return httpx.Response(422, json={"detail": self.fail_upload})
             self.received["conversation"] = _file_part(request)
+            self.received["conversation_name"] = _file_name(request)
             return httpx.Response(201, json={"upload_id": "up1", "stats": {"format": "export", "turns": 3}})
         if path == "/api/uploads/up1/answer-key" and method == "POST":
             self.received["answer_key"] = _file_part(request)
+            self.received["answer_key_name"] = _file_name(request)
             return httpx.Response(200, json={"upload_id": "up1"})
         if path == "/api/evaluate/up1" and method == "POST":
             return httpx.Response(200, json={"id": "ev1", "status": "queued", "progress": 0})
@@ -69,6 +71,12 @@ def _file_part(request: httpx.Request) -> str:
     """The uploaded file's text, from the multipart body (enough for these checks)."""
     body = request.read().decode("utf-8", "replace")
     return body.split("\r\n\r\n", 1)[1].rsplit("\r\n--", 1)[0]
+
+
+def _file_name(request: httpx.Request) -> str:
+    """The uploaded file's name, from the multipart body's Content-Disposition."""
+    body = request.read().decode("utf-8", "replace")
+    return body.split('filename="', 1)[1].split('"', 1)[0]
 
 
 def _fake_chat(ctx):
@@ -116,8 +124,15 @@ def test_evaluation_results_are_saved_in_the_run_folder(setup):
     assert ev.details["median_score"] == 0.75 and ev.details["flow_score"] == 0.8
     assert ev.details["verdicts"] == {"pass": 2, "fail": 1}
     assert fake.polls == 2
+    # The evaluator lists uploads by file name: dataset and run id say which run it is.
+    uploaded_as = f"demo-shop_{result.run_dir.name}_conversation.json"
+    assert fake.received["conversation_name"] == uploaded_as
+    assert fake.received["answer_key_name"] == f"demo-shop_{result.run_dir.name}_answer_key.txt"
+    assert ev.details["uploaded_as"] == uploaded_as
+    assert (result.run_dir / "conversation.json").is_file()  # the run folder keeps its own names
     # A full run sends qa.txt as it is.
-    assert fake.received["answer_key"].strip() == FIXTURE.read_text(encoding="utf-8").strip()
+    # Byte for byte, line endings included (Git may check the fixture out with CRLF on Windows).
+    assert fake.received["answer_key"].strip() == FIXTURE.read_bytes().decode("utf-8").strip()
     # Stage 6 runs right after, on the files stage 5 saved.
     assert rec.stages["report"].status == "done"
     assert rec.stages["report"].outputs == ["summary.json", "summary.md"]
