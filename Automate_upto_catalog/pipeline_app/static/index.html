@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Knovia Catalog Pipeline</title>
+<style>
+  :root { --bg:#f6f7f9; --card:#fff; --text:#1d2330; --muted:#6b7280; --line:#e4e7ec;
+          --brand:#2563eb; --ok:#15803d; --okbg:#dcfce7; --run:#1d4ed8; --runbg:#dbeafe;
+          --bad:#b91c1c; --badbg:#fee2e2; --skip:#6b7280; --skipbg:#f1f5f9; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; background:var(--bg); color:var(--text); }
+  main { max-width: 980px; margin: 0 auto; padding: 28px 20px 60px; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  h2 { font-size: 16px; margin: 0 0 12px; }
+  .sub { color: var(--muted); margin: 0 0 20px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:18px; margin-bottom:16px; }
+  textarea { width:100%; min-height:96px; font:13px ui-monospace, Consolas, monospace; padding:10px; border:1px solid var(--line); border-radius:8px; resize:vertical; }
+  .opts { display:grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap:10px 18px; margin:14px 0; }
+  label.chk { display:flex; gap:8px; align-items:center; }
+  .field { display:flex; flex-direction:column; gap:4px; font-size:13px; color:var(--muted); }
+  .field input { font:14px system-ui; padding:6px 8px; border:1px solid var(--line); border-radius:6px; color:var(--text); }
+  button { font:600 14px system-ui; background:var(--brand); color:#fff; border:0; border-radius:8px; padding:9px 18px; cursor:pointer; }
+  button:disabled { opacity:.5; cursor:not-allowed; }
+  .status { display:flex; gap:10px; flex-wrap:wrap; font-size:13px; }
+  .badge { padding:3px 10px; border-radius:999px; background:var(--skipbg); color:var(--skip); }
+  .badge.ok { background:var(--okbg); color:var(--ok); } .badge.bad { background:var(--badbg); color:var(--bad); }
+  .store-head { display:flex; justify-content:space-between; align-items:baseline; gap:10px; flex-wrap:wrap; }
+  .store-head b { font-size:15px; }
+  .steps { display:flex; gap:6px; margin:12px 0; flex-wrap:wrap; }
+  .step { padding:4px 12px; border-radius:6px; font-size:13px; background:var(--skipbg); color:var(--skip); }
+  .step.running { background:var(--runbg); color:var(--run); } .step.running::after { content:" …"; }
+  .step.done { background:var(--okbg); color:var(--ok); } .step.done::before { content:"✓ "; }
+  .step.failed { background:var(--badbg); color:var(--bad); } .step.failed::before { content:"✕ "; }
+  .step.skipped { text-decoration: line-through; }
+  .stats { color:var(--muted); font-size:13px; }
+  .files { display:flex; gap:8px; flex-wrap:wrap; margin-top:10px; }
+  .files a { font-size:13px; text-decoration:none; border:1px solid var(--line); border-radius:6px; padding:4px 10px; color:var(--brand); background:#fff; }
+  .files a:hover { border-color:var(--brand); }
+  .err { color:var(--bad); font-size:13px; margin-top:6px; }
+  details { margin-top:10px; } summary { cursor:pointer; color:var(--muted); font-size:13px; }
+  pre.log { background:#0f172a; color:#e2e8f0; font:12px/1.45 ui-monospace, Consolas, monospace; padding:10px; border-radius:8px; max-height:260px; overflow:auto; white-space:pre-wrap; margin:8px 0 0; }
+  .hist-row { display:flex; justify-content:space-between; gap:10px; padding:6px 0; border-top:1px solid var(--line); flex-wrap:wrap; }
+  .hist-row:first-child { border-top:0; }
+  .note { font-size:12px; color:var(--muted); margin-top:6px; }
+  #msg { margin-left:12px; font-size:13px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Knovia Catalog Pipeline</h1>
+  <p class="sub">Scrape → format → test conversation → upload to Knovia Cart, for each store URL.</p>
+
+  <div class="card">
+    <div class="status" id="status"><span class="badge">Checking…</span></div>
+  </div>
+
+  <div class="card">
+    <h2>Store URLs</h2>
+    <textarea id="urls" placeholder="One Shopify store per line, e.g.&#10;https://kurand.jp&#10;https://kanademono.design"></textarea>
+    <div class="opts">
+      <div class="field">Max products per store <input id="max" type="number" min="1" max="2000" value="200"></div>
+      <div class="field">Knovia Cart URL <input id="knovia" value="http://localhost:5173"></div>
+      <label class="chk"><input type="checkbox" id="upload" checked> Upload &amp; activate in Knovia</label>
+      <label class="chk"><input type="checkbox" id="headless" checked> Run browser hidden</label>
+      <label class="chk"><input type="checkbox" id="skip"> Skip rows with problems</label>
+      <label class="chk"><input type="checkbox" id="llm" checked> Use Gemini for conversations</label>
+    </div>
+    <button id="start">Run pipeline</button><span id="msg"></span>
+    <div class="note">Each upload replaces the active catalog, so after a multi-store run the last store's catalog stays active.</div>
+  </div>
+
+  <div id="job"></div>
+
+  <div class="card">
+    <h2>Earlier outputs</h2>
+    <div id="history" class="stats">Loading…</div>
+  </div>
+</main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const STEP_LABEL = { scrape:"Scrape", format:"Format CSV", conversation:"Conversation", upload:"Upload & activate" };
+const FILE_LABEL = { upload_csv:"Catalog CSV", conversation:"Q&A file", raw_products:"Raw scrape", upload_screenshot:"Upload screenshot" };
+let polling = null, openLogs = new Set();
+
+async function refreshStatus() {
+  const r = await fetch("/api/status?knovia_url=" + encodeURIComponent($("knovia").value));
+  const s = await r.json();
+  const k = s.knovia, cat = k.catalog;
+  $("status").innerHTML =
+    `<span class="badge ${k.reachable ? "ok" : "bad"}">Knovia ${k.reachable ? "reachable" : "not reachable"}</span>` +
+    (cat ? `<span class="badge ${cat.active ? "ok" : ""}">Active catalog: ${cat.total_products ?? 0} products</span>` : "") +
+    `<span class="badge ${s.gemini.configured ? "ok" : ""}">${s.gemini.configured
+        ? `Gemini ready (${esc(s.gemini.model)})` : "No GEMINI_API_KEY in .env: offline conversation generator"}</span>`;
+  const llm = $("llm");
+  if (llm.disabled !== !s.gemini.configured) {      // only flip the box when the key appears/disappears
+    llm.disabled = !s.gemini.configured;
+    llm.checked = s.gemini.configured;
+  }
+  return s;
+}
+
+function renderJob(job) {
+  if (!job) { $("job").innerHTML = ""; return; }
+  const running = job.status === "running" || job.status === "queued";
+  $("start").disabled = running;
+  const stores = job.stores.map(st => {
+    const steps = Object.keys(STEP_LABEL).map(k => `<span class="step ${st.steps[k]}">${STEP_LABEL[k]}</span>`).join("");
+    const files = Object.entries(st.files).map(([k, rel]) =>
+      `<a href="/files/${rel}" download>⬇ ${FILE_LABEL[k] || k}</a>` +
+      (k === "conversation" || k === "upload_screenshot" ? `<a href="/files/${rel}?view=1" target="_blank">View</a>` : "")).join("");
+    const s = st.stats, bits = [];
+    if (s.products) bits.push(`${s.products} products (${s.in_stock} in stock)`);
+    if (s.synthetic && Object.keys(s.synthetic).length) bits.push("synthetic: " + Object.entries(s.synthetic).map(([k,v]) => `${k} ×${v}`).join(", "));
+    else if (s.products) bits.push("no synthetic values needed");
+    if (s.turns) bits.push(`${s.turns}-turn conversation (${s.generator})`);
+    if (s.conversation_issues && s.conversation_issues.length) bits.push(`⚠ ${s.conversation_issues.length} check warnings`);
+    if (s.active_products != null) bits.push(`Knovia active catalog: ${s.active_products} products`);
+    const open = openLogs.has(st.slug) ? "open" : "";
+    return `<div class="card">
+      <div class="store-head"><b>${esc(st.store)}</b><span class="stats">${esc(st.url)}</span></div>
+      <div class="steps">${steps}</div>
+      <div class="stats">${esc(bits.join(" · "))}</div>
+      ${st.error ? `<div class="err">${esc(st.error)}</div>` : ""}
+      <div class="files">${files}</div>
+      <details data-slug="${st.slug}" ${open}><summary>Log (${st.logs.length} lines)</summary><pre class="log">${esc(st.logs.join("\n"))}</pre></details>
+    </div>`;
+  }).join("");
+  const label = { queued:"Queued", running:"Running", done:"Finished", partial:"Finished with errors", failed:"Failed" }[job.status];
+  const secs = Math.round(((job.finished || Date.now()/1000) - job.started));
+  $("job").innerHTML = `<h2 style="margin:22px 0 10px">Run ${job.id}: ${label} <span class="stats">(${secs}s)</span></h2>` + stores;
+  document.querySelectorAll("details[data-slug]").forEach(d => {
+    d.addEventListener("toggle", () => d.open ? openLogs.add(d.dataset.slug) : openLogs.delete(d.dataset.slug));
+    const pre = d.querySelector("pre"); pre.scrollTop = pre.scrollHeight;
+  });
+  if (!running && polling) { clearInterval(polling); polling = null; loadHistory(); refreshStatus(); }
+}
+
+async function poll() {
+  const r = await fetch("/api/jobs/current");
+  renderJob(await r.json());
+}
+
+async function loadHistory() {
+  const items = await (await fetch("/api/outputs")).json();
+  $("history").innerHTML = items.length ? items.map(it => `<div class="hist-row"><b>${esc(it.slug)}</b><span class="files" style="margin:0">` +
+    it.files.map(f => `<a href="/files/${it.slug}/${encodeURIComponent(f)}" download>⬇ ${esc(f)}</a>`).join("") + `</span></div>`).join("")
+    : "No outputs yet.";
+}
+
+$("start").onclick = async () => {
+  const urls = $("urls").value.split(/[\s,]+/).filter(Boolean);
+  $("msg").textContent = "";
+  const r = await fetch("/api/jobs", { method:"POST", headers:{ "Content-Type":"application/json" }, body: JSON.stringify({
+    urls, max_products: +$("max").value, knovia_url: $("knovia").value, upload: $("upload").checked,
+    headless: $("headless").checked, skip_invalid: $("skip").checked, use_llm: $("llm").checked }) });
+  const body = await r.json();
+  if (!r.ok) { $("msg").textContent = body.error; $("msg").style.color = "var(--bad)"; return; }
+  renderJob(body);
+  if (!polling) polling = setInterval(poll, 1500);
+};
+
+(async () => {
+  const s = await refreshStatus();
+  loadHistory();
+  if (s.job) { renderJob(s.job); if (["running","queued"].includes(s.job.status)) polling = setInterval(poll, 1500); }
+})();
+</script>
+</body>
+</html>

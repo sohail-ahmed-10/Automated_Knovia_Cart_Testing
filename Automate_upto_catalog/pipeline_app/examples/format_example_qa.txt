@@ -1,0 +1,35 @@
+[Turn 1]
+Customer: Hi! I'm looking for a gift for a friend who loves tea.
+
+Correct answer (English):
+   How nice! Do you have a type of tea in mind, or shall I suggest a few?
+
+[Turn 2]
+Customer: Something green and not too expensive, please.
+
+Correct answer (English):
+   Here are some green teas from our lineup:
+   - Morning Sencha (EX0012, ¥1,800, 100g): a light, grassy sencha that is easy to brew.
+   - Toasted Rice Genmaicha (EX0015, ¥1,200, 200g): green tea with roasted rice, mellow and nutty.
+   Would you like a gift box as well?
+
+[Turn 3]
+Customer: Is the Ceremonial Matcha in stock?
+
+Correct answer (English):
+   Sorry, Ceremonial Matcha (EX0020, ¥4,500) is currently out of stock. A similar option that's available is Everyday Matcha (EX0021, ¥2,600, 40g).
+
+[Turn 4]
+Customer: Great, I'll take the Morning Sencha and the Everyday Matcha. What's the total?
+
+Correct answer (English):
+   Here's your selection:
+   - Morning Sencha (EX0012): ¥1,800
+   - Everyday Matcha (EX0021): ¥2,600
+   Total: ¥4,400 (shipping not included).
+
+[Turn 5]
+Customer: Thank you!
+
+Correct answer (English):
+   You're very welcome! I hope your friend enjoys the tea.
