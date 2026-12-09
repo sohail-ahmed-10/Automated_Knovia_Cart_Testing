@@ -58,6 +58,11 @@ class RunPaths:
     def conversation_json(self) -> Path:
         return self.root / "conversation.json"
 
+    def upload_name(self, filename: str) -> str:
+        """The name a file of this run gets on the evaluator, which lists uploads by file name:
+        "<dataset>_<run_id>_conversation.json" says which dataset and run it is."""
+        return f"{self.root.parent.name}_{self.root.name}_{filename}"
+
     @property
     def evaluation_json(self) -> Path:
         return self.root / "evaluation.json"

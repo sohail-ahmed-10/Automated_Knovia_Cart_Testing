@@ -45,14 +45,15 @@ class EvaluatorClient:
     def health(self) -> dict[str, Any]:
         return self._json("GET", "/api/health")
 
-    def upload_conversation(self, path: Path) -> dict[str, Any]:
+    def upload_conversation(self, path: Path, name: str | None = None) -> dict[str, Any]:
+        """`name`: the file name the evaluator shows (default: the file's own name)."""
         with path.open("rb") as fh:
-            return self._json("POST", "/api/upload", files={"file": (path.name, fh, "application/json")})
+            return self._json("POST", "/api/upload", files={"file": (name or path.name, fh, "application/json")})
 
-    def set_answer_key(self, upload_id: str, path: Path) -> dict[str, Any]:
+    def set_answer_key(self, upload_id: str, path: Path, name: str | None = None) -> dict[str, Any]:
         with path.open("rb") as fh:
             return self._json(
-                "POST", f"/api/uploads/{upload_id}/answer-key", files={"file": (path.name, fh, "text/plain")}
+                "POST", f"/api/uploads/{upload_id}/answer-key", files={"file": (name or path.name, fh, "text/plain")}
             )
 
     def start_evaluation(self, upload_id: str) -> dict[str, Any]:
