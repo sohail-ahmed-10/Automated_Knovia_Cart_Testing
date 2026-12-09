@@ -5,8 +5,8 @@ shop, and the results come back as JSON, CSV and PDF.
 
 | # | Stage | Part | Output |
 |---|---|---|---|
-| 1 | Scrape catalog (shop website → catalog CSV) | Dataset | `datasets/<shop>/products.csv`, `variants.csv` |
-| 2 | Q&A file (questions + correct answers); a reviewed `qa.txt` is kept | Dataset | `datasets/<shop>/qa.txt` |
+| 1 | Scrape catalog (shop website → catalog CSV) | Dataset | `datasets/<dataset>/<dataset>.csv`, `variants.csv` |
+| 2 | Q&A file (questions + correct answers); a reviewed `qa.txt` is kept | Dataset | `datasets/<dataset>/<dataset>_qa.txt` |
 | 3 | Load catalog into the chat UI (Playwright) | Runner | `run.json` |
 | 4 | Chat run in the chat UI (Playwright), download the conversation | Runner | `conversation.json` |
 | 5 | Local evaluator site | Runner | `evaluation.json`, `evaluation.csv`, `evaluation_report.pdf` |
