@@ -9,27 +9,27 @@ export const STAGES: StageDef[] = [
     id: "scrape",
     step: 1,
     title: "Scrape catalog",
-    owner: "Sohail",
+    part: "dataset",
     summary: "Shop website → catalog CSV",
     input: "Shopify /products.json",
     output: "datasets/<shop>/products.csv, variants.csv",
-    how: "Sohail's scraper (scrape_shopify.py, improved), then conversion to the upload format (id, category, product_name, …).",
+    how: "The scraper (scrape_shopify.py, improved), then conversion to the upload format (id, category, product_name, …).",
   },
   {
     id: "qa",
     step: 2,
     title: "Q&A file",
-    owner: "Sohail",
+    part: "dataset",
     summary: "Questions + correct answers",
     input: "products.csv",
     output: "datasets/<shop>/qa.txt",
-    how: "Sohail's generator drafts questions + correct answers from the catalog ([Turn N] / Customer: / Correct answer (English):). A reviewed qa.txt is kept, not regenerated.",
+    how: "The Q&A generator drafts questions + correct answers from the catalog ([Turn N] / Customer: / Correct answer (English):). A reviewed qa.txt is kept, not regenerated.",
   },
   {
     id: "load",
     step: 3,
     title: "Load catalog",
-    owner: "Kazi",
+    part: "runner",
     summary: "Upload CSV, wait until active",
     input: "products.csv",
     output: "run.json (index time)",
@@ -39,7 +39,7 @@ export const STAGES: StageDef[] = [
     id: "chat",
     step: 4,
     title: "Chat run",
-    owner: "Kazi",
+    part: "runner",
     summary: "Type every line in the chat UI",
     input: "qa.txt",
     output: "conversation.json",
@@ -49,7 +49,7 @@ export const STAGES: StageDef[] = [
     id: "evaluate",
     step: 5,
     title: "Evaluate",
-    owner: "Kazi",
+    part: "runner",
     summary: "Local evaluator site",
     input: "conversation.json + qa.txt",
     output: "evaluation.json, .csv, report .pdf",
@@ -59,7 +59,7 @@ export const STAGES: StageDef[] = [
     id: "report",
     step: 6,
     title: "Report",
-    owner: "Kazi",
+    part: "runner",
     summary: "Pass / partial / fail",
     input: "evaluation.json",
     output: "summary.json",
@@ -69,7 +69,7 @@ export const STAGES: StageDef[] = [
 
 export const DATASET_STAGES = new Set(["scrape", "qa"]);
 
-/** Placeholder customer lines for a generated qa.txt in the demo (real ones come from Sohail's generator). */
+/** Placeholder customer lines for a generated qa.txt in the demo (real ones come from the Q&A generator). */
 export function demoGeneratedTurns(count: number): string[] {
   return Array.from({ length: count }, (_, i) => `Generated question ${i + 1} (demo placeholder)`);
 }

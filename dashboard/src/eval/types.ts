@@ -18,7 +18,8 @@ export interface StageDef {
   id: StageId;
   step: number;
   title: string;
-  owner: "Sohail" | "Kazi";
+  /** Which half of the pipeline the stage belongs to. */
+  part: "dataset" | "runner";
   /** One line under the title. */
   summary: string;
   input: string;
@@ -61,7 +62,7 @@ export interface TurnState {
 
 export type RunStatus = "idle" | "running" | "completed" | "failed" | "stopped";
 
-/** Where a run starts. "scrape" is the full one-button run (Sohail's stages + mine). */
+/** Where a run starts. "scrape" is the full one-button run (dataset stages + runner stages). */
 export type StartStage = Exclude<StageId, "report">;
 
 export interface RunOptions {

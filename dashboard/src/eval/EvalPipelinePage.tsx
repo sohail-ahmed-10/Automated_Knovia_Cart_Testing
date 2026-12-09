@@ -43,8 +43,8 @@ const DATASET_OPTIONS: SelectOption<string>[] = DATASETS.map((d) => ({
 }));
 
 /**
- * The evaluation pipeline, one button for the whole run: dataset (Sohail's scraper and Q&A
- * generator) → conversation runner (Kazi) → evaluator results (JSON, CSV, PDF). UI only: a
+ * The evaluation pipeline, one button for the whole run: dataset (scraper and Q&A
+ * generator) → conversation runner → evaluator results (JSON, CSV, PDF). UI only: a
  * run is simulated in the browser; nothing is sent to the chat UI or the evaluator yet.
  */
 export function EvalPipelinePage() {
@@ -132,7 +132,7 @@ export function EvalPipelinePage() {
           {/* Run setup */}
           <Card
             title="New run"
-            subtitle="One button runs everything: Sohail's dataset steps, then the Knovia Cart chat UI driven by Playwright, then the evaluator. Results come back as JSON, CSV and PDF."
+            subtitle="One button runs everything: the dataset steps, then the Knovia Cart chat UI driven by Playwright, then the evaluator. Results come back as JSON, CSV and PDF."
           >
             <div className="grid gap-4 md:grid-cols-3">
               <Field label="Dataset" htmlFor="eval-dataset">
@@ -292,7 +292,7 @@ export function EvalPipelinePage() {
                 )}
                 {DATASET_STAGES.has(selectedStage) && (
                   <p className="mt-3 text-xs text-slate-500">
-                    Sohail's scripts (his branch), called by the same Start run button.
+                    Dataset scripts, called by the same Start run button.
                   </p>
                 )}
                 {stageLog.length > 0 && (

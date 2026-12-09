@@ -13,10 +13,10 @@ interface Props {
 
 const FINISHED: StageStatus[] = ["done", "ready", "skipped"];
 
-/** The six stages of one run: dataset (Sohail's scripts) → handover → conversation runner (Kazi). */
+/** The six stages of one run: dataset (scraper and Q&A scripts) → handover → conversation runner. */
 export function PipelineStages({ stages, selected, onSelect }: Props) {
-  const dataset = STAGES.filter((s) => s.owner === "Sohail");
-  const runner = STAGES.filter((s) => s.owner === "Kazi");
+  const dataset = STAGES.filter((s) => s.part === "dataset");
+  const runner = STAGES.filter((s) => s.part === "runner");
   const handover = connectorState(stages.qa.status, stages.load.status);
 
   const cards = (list: StageDef[]) =>
@@ -37,7 +37,7 @@ export function PipelineStages({ stages, selected, onSelect }: Props) {
   return (
     <div className="overflow-x-auto pb-1">
       <div className="flex min-w-max items-stretch gap-3 lg:min-w-0">
-        <Group title="Dataset" owner="Sohail" note="his scripts" narrow active={isActive(stages, dataset)}>
+        <Group title="Dataset" note="scraper + Q&A scripts" narrow active={isActive(stages, dataset)}>
           {cards(dataset)}
         </Group>
 
@@ -53,7 +53,7 @@ export function PipelineStages({ stages, selected, onSelect }: Props) {
           <span className="text-[11px] text-slate-500">qa.txt + CSV</span>
         </div>
 
-        <Group title="Conversation runner" owner="Kazi" note="#661550" active={isActive(stages, runner)}>
+        <Group title="Conversation runner" note="Playwright on the chat UI" active={isActive(stages, runner)}>
           {cards(runner)}
         </Group>
       </div>
@@ -97,7 +97,6 @@ function Connector({ state, className = "" }: { state: ConnectorState; className
 
 function Group(props: {
   title: string;
-  owner: string;
   note: string;
   /** Two stages instead of four: half the width on large screens. */
   narrow?: boolean;
@@ -107,16 +106,14 @@ function Group(props: {
 }) {
   return (
     <section
-      aria-label={`${props.title} (${props.owner})`}
+      aria-label={props.title}
       className={`flex flex-col rounded-2xl border p-3 transition-colors duration-500 ${
         props.active ? "border-brand-200 bg-brand-50/50" : "border-slate-200 bg-slate-50/60"
       } ${props.narrow ? "lg:flex-[2]" : "lg:flex-[4]"}`}
     >
       <p className="mb-2 flex items-baseline gap-2 px-1 text-xs">
         <span className="font-semibold tracking-wide text-slate-700 uppercase">{props.title}</span>
-        <span className="text-slate-500">
-          {props.owner} · {props.note}
-        </span>
+        <span className="text-slate-500">{props.note}</span>
       </p>
       <ol className="flex flex-1 items-stretch">{props.children}</ol>
     </section>
