@@ -1,38 +1,20 @@
-# Knovia Catalog Pipeline
+# Dataset part (`pipeline_app`)
 
-This is the **dataset part** of the repository (stages 1–3 in the root README). It's a small
-web app that runs these steps for each store URL you enter, one store at a time:
+Steps 1–4 of the test pipeline (see the root README). The dashboard runs them for each shop
+URL through the server (`server/jobs.py`), then hands over to the runner for steps 5–7:
 
-1. **Scrape** the store with `data scraping/scrape_shopify.py` (Shopify stores only).
+1. **Scrape** the shop with `data scraping/scrape_shopify.py` (Shopify shops only).
 2. **Format** the scraped `products.csv` into the chat app's catalog upload format. It fills
    any missing values with synthetic data.
 3. **Write the Q&A file**: a test conversation of 15–20 turns, with the correct answer for each.
-4. **Upload** the catalog in the Knovia Cart UI with Playwright, click
+   An existing Q&A file that still fits the catalog is kept.
+4. **Activate the catalog**: upload it in the Knovia Cart UI with Playwright, click
    **Upload and activate**, and wait until the catalog is active.
 
-What it writes follows the **dataset hand-over** in the root README, so the runner can use
-it without changes.
-
-## Setup (once)
-
-```powershell
-pip install -r pipeline_app/requirements.txt
-python -m playwright install chromium
-```
-
-## Run
-
-From the `Automate_upto_catalog` folder:
-
-```powershell
-python -m pipeline_app.server
-```
-
-Open <http://localhost:5050>. Paste one store URL per line and click **Run pipeline**.
-The page shows progress for each store, with step status and a live log. Download links
-appear as each file is ready. Files from earlier runs are listed at the bottom.
-
-Knovia Cart must be running at `http://localhost:5173`. You can change that URL in the page.
+The steps are plain functions in `pipeline.py` (`scrape`, `format_dataset`, `write_qa`,
+`load_into_chat_app`). What they write follows the **dataset hand-over** in the root README.
+Setup and running: the root README's Quick start (`python -m server`, then
+<http://localhost:5050>).
 
 ## Output: the dataset hand-over
 

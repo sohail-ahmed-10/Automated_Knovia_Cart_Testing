@@ -1,361 +1,51 @@
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { AlertIcon, CheckIcon, DownloadIcon, PlayIcon, StopIcon, XIcon } from "../components/icons";
+import { fileUrl, usePipeline } from "./api";
 import {
-  AlertIcon,
-  CheckIcon,
-  DownloadIcon,
-  FileIcon,
-  PlayIcon,
-  RetryIcon,
-  SkipIcon,
-  StopIcon,
-} from "../components/icons";
-import { EVALUATOR_FILES, formatDuration, hashString, runFolderName } from "./logic";
-import { BASELINE_HISTORY, DATASETS, DATASET_STAGES, RUN_CONTEXT, STAGES } from "./mockData";
+  STAGES,
+  STAGE_BY_ID,
+  activeTurnIndex,
+  currentStage,
+  defaultShopIndex,
+  formatDuration,
+  formatPercent,
+  parseUrls,
+  stagesDone,
+} from "./logic";
 import { PipelineStages } from "./PipelineStages";
 import { ResultPanel } from "./ResultPanel";
 import { RunHistory } from "./RunHistory";
-import { Spinner, StageStatusBadge } from "./StatusBadges";
+import { Spinner } from "./StatusBadges";
 import { TurnGrid } from "./TurnGrid";
-import { Select, type SelectOption } from "./Select";
-import type { HistoryRow, RunOptions, StageId } from "./types";
-import { RUN_FILES, useDemoRun } from "./useDemoRun";
+import type { Job, ShopRun, StageId, Status } from "./types";
 
-const START_OPTIONS: SelectOption<RunOptions["startFrom"]>[] = [
-  {
-    value: "scrape",
-    label: "1 · Scrape catalog",
-    detail: "Everything: scrape, Q&A, load, chat, evaluate",
-    tag: { text: "Full run", tone: "brand" },
-  },
-  { value: "qa", label: "2 · Q&A file", detail: "Keep the scraped catalog; Q&A onwards" },
-  { value: "load", label: "3 · Load catalog", detail: "Dataset is ready; load it and chat" },
-  { value: "chat", label: "4 · Chat run", detail: "Catalog already active; chat and evaluate" },
-  { value: "evaluate", label: "5 · Evaluate", detail: "Reuse conversation.json; evaluate only" },
-];
-
-const DATASET_OPTIONS: SelectOption<string>[] = DATASETS.map((d) => ({
-  value: d.id,
-  label: d.label,
-  detail: `${d.shop} · ${d.products} products · ${
-    d.customerTurns ? `${d.customerTurns.length} Q&A turns` : "Q&A generated in stage 2"
-  }`,
-  tag: d.customerTurns ? undefined : { text: "No qa.txt", tone: "amber" },
-}));
+const URLS_KEY = "kc-pipeline-urls";
 
 /**
- * The evaluation pipeline, one button for the whole run: dataset (scraper and Q&A
- * generator) → conversation runner → evaluator results (JSON, CSV, PDF). UI only: a
- * run is simulated in the browser; nothing is sent to the chat UI or the evaluator yet.
+ * The whole pipeline on one page. Each shop URL goes through seven stages: scrape, format,
+ * Q&A file, activate the catalog in the chat app, chat, evaluate, report. Then the next URL.
  */
 export function EvalPipelinePage() {
-  const [datasetId, setDatasetId] = useState(DATASETS[0].id);
-  const dataset = DATASETS.find((d) => d.id === datasetId) ?? DATASETS[0];
-  const [delaySeconds, setDelaySeconds] = useState(3);
-  const [startFrom, setStartFrom] = useState<RunOptions["startFrom"]>("scrape");
-  const [selectedStage, setSelectedStage] = useState<StageId>("chat");
-  const [selectedTurn, setSelectedTurn] = useState<number | null>(null);
-  const [history, setHistory] = useState<HistoryRow[]>([BASELINE_HISTORY]);
-  const [conversationId, setConversationId] = useState<string | null>(null);
-
-  const { state, start, stop, reset } = useDemoRun(dataset);
-  const running = state.status === "running";
-  const runId = state.startedAt ? runFolderName(state.startedAt, RUN_CONTEXT.commit) : null;
-  const runPath = `data/runs/${dataset.id}/${runId ?? "<date_time_commit>"}/`;
-
-  // Follow the stage that is running, so its details and log are in view.
-  const runningStage = (Object.keys(state.stages) as StageId[]).find(
-    (id) => state.stages[id].status === "running" || state.stages[id].status === "failed",
-  );
-  useEffect(() => {
-    if (runningStage) setSelectedStage(runningStage);
-  }, [runningStage]);
-
-  // The previous run of the same shop, to compare with.
-  const baseline = useMemo(
-    () => history.find((row) => row.shop === dataset.shop && row.id !== runId)?.summary ?? null,
-    [history, dataset.shop, runId],
-  );
-
-  // A finished run is added to the history once.
-  const recorded = useRef<string | null>(null);
-  useEffect(() => {
-    if (state.status !== "completed" || !state.summary || !runId || recorded.current === runId) return;
-    recorded.current = runId;
-    const summary = state.summary;
-    setHistory((rows) => [
-      {
-        id: runId,
-        date: runId.slice(0, 10),
-        shop: dataset.shop,
-        source: "demo",
-        ref: RUN_CONTEXT.commit,
-        summary,
-      },
-      ...rows,
-    ]);
-  }, [state.status, state.summary, runId, dataset.shop]);
-
-  const onStart = () => {
-    setSelectedTurn(null);
-    setConversationId(`knovia_demo${hashString(String(Date.now())).toString(16)}`);
-    start({ datasetId, delaySeconds, startFrom });
-  };
-
-  const onReset = () => {
-    setSelectedTurn(null);
-    setConversationId(null);
-    reset();
-  };
-
-  const stageDef = STAGES.find((s) => s.id === selectedStage) ?? STAGES[0];
-  const stageState = state.stages[selectedStage];
-  const stageLog = state.log.filter((line) => line.stage === selectedStage);
+  const { job, status, history, error, start, stop } = usePipeline();
+  const running = job?.status === "running";
 
   return (
     <div className="flex h-full flex-col">
-      <header className="flex items-center gap-3 border-b border-slate-200 bg-white/80 px-4 py-3 backdrop-blur">
+      <header className="flex flex-wrap items-center gap-3 border-b border-slate-200 bg-white/80 px-4 py-3 backdrop-blur">
         <img src="/favicon.svg" alt="" className="size-8" />
         <div className="min-w-0 flex-1">
-          <h1 className="truncate font-semibold text-slate-900">Knovia Cart · Evaluation pipeline</h1>
-          <p className="truncate text-xs text-slate-500">
-            Shop → dataset → chat run → evaluator → results · #661550
-          </p>
+          <h1 className="truncate font-semibold text-slate-900">Knovia Cart · Test pipeline</h1>
+          <p className="truncate text-xs text-slate-500">Shop URL → dataset → catalog in the chat app → chat → evaluator → report</p>
         </div>
-        <span className="hidden items-center gap-1.5 rounded-full bg-amber-50 px-2.5 py-1 text-xs font-medium text-amber-800 ring-1 ring-amber-200 sm:inline-flex">
-          <AlertIcon className="size-3.5" />
-          Demo: runner not connected
-        </span>
+        <ServiceChips status={status} />
       </header>
 
       <main className="flex-1 overflow-y-auto">
         <div className="mx-auto max-w-7xl space-y-6 px-4 py-6">
-          {/* Run setup */}
-          <Card
-            title="New run"
-            subtitle="One button runs everything: the dataset steps, then the Knovia Cart chat UI driven by Playwright, then the evaluator. Results come back as JSON, CSV and PDF."
-          >
-            <div className="grid gap-4 md:grid-cols-3">
-              <Field label="Dataset" htmlFor="eval-dataset">
-                <Select
-                  id="eval-dataset"
-                  value={datasetId}
-                  options={DATASET_OPTIONS}
-                  disabled={running}
-                  onChange={setDatasetId}
-                  aria-describedby="eval-dataset-hint"
-                />
-                <p id="eval-dataset-hint" className="mt-1 text-xs text-slate-500">
-                  {dataset.products} products · {dataset.variants.toLocaleString()} variants ·{" "}
-                  {dataset.customerTurns ? (
-                    `${dataset.customerTurns.length} Q&A turns`
-                  ) : (
-                    <span className="font-medium text-amber-800">no qa.txt yet (stage 2 generates it)</span>
-                  )}
-                </p>
-              </Field>
-
-              <Field label="Wait between turns" htmlFor="eval-delay">
-                <Stepper
-                  id="eval-delay"
-                  value={delaySeconds}
-                  min={0}
-                  max={30}
-                  unit="s"
-                  disabled={running}
-                  onChange={setDelaySeconds}
-                />
-                <p className="mt-1 text-xs text-slate-500">3–5 s keeps us under the Gemini rate limit.</p>
-              </Field>
-
-              <Field label="Start from" htmlFor="eval-start">
-                <Select
-                  id="eval-start"
-                  value={startFrom}
-                  options={START_OPTIONS}
-                  disabled={running}
-                  onChange={setStartFrom}
-                />
-                <p className="mt-1 text-xs text-slate-500">
-                  Stage 1 = the full run. Later starts reuse the earlier files.
-                </p>
-              </Field>
-            </div>
-
-            <div className="mt-5 flex flex-wrap items-center gap-3 border-t border-slate-100 pt-4">
-              {running ? (
-                <button
-                  type="button"
-                  onClick={stop}
-                  className="kc-fade-up flex items-center gap-2 rounded-lg border border-red-200 bg-white px-4 py-2 text-sm font-medium text-red-700 transition hover:border-red-300 hover:bg-red-50 active:scale-95"
-                >
-                  <StopIcon className="size-4" />
-                  Stop run
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={onStart}
-                  className="group flex items-center gap-2 rounded-lg bg-brand-600 px-4 py-2 text-sm font-medium text-white shadow-sm transition hover:bg-brand-700 hover:shadow-md active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-600"
-                >
-                  <PlayIcon className="size-4 transition-transform group-hover:translate-x-0.5" />
-                  {state.status === "idle" ? "Start run" : "Run again"}
-                </button>
-              )}
-              {!running && state.status !== "idle" && (
-                <button
-                  type="button"
-                  onClick={onReset}
-                  className="group flex items-center gap-2 rounded-lg px-3 py-2 text-sm text-slate-600 transition hover:bg-slate-100 active:scale-95"
-                >
-                  <RetryIcon className="size-4 transition-transform duration-300 group-hover:-rotate-90" />
-                  Reset
-                </button>
-              )}
-              <RunStatusLine status={state.status} clock={state.clock} />
-            </div>
-          </Card>
-
-          {/* Pipeline */}
-          <Card title="Pipeline" subtitle="Click a stage for its input, output and log.">
-            <PipelineStages stages={state.stages} selected={selectedStage} onSelect={setSelectedStage} />
-          </Card>
-
-          <div className="grid gap-6 lg:grid-cols-3">
-            <div className="space-y-6 lg:col-span-2">
-              <Card
-                title="Conversation"
-                subtitle={
-                  state.customerTurns
-                    ? "Customer lines from qa.txt, typed one by one into the chat UI (Playwright)."
-                    : undefined
-                }
-              >
-                {state.customerTurns ? (
-                  <TurnGrid
-                    customerTurns={state.customerTurns}
-                    turns={state.turns}
-                    activeTurn={state.activeTurn}
-                    selected={selectedTurn}
-                    onSelect={(index) => setSelectedTurn(index === selectedTurn ? null : index)}
-                    running={running}
-                  />
-                ) : (
-                  <div className="flex items-start gap-3 rounded-xl bg-amber-50 px-4 py-3 text-sm text-amber-900">
-                    <AlertIcon className="mt-0.5 size-4 shrink-0" />
-                    <p>
-                      <span className="font-medium">No Q&A file for {dataset.shop} yet.</span> Stage 2 generates{" "}
-                      <code>datasets/{dataset.id}/qa.txt</code> from the catalog when the run starts from stage 1
-                      or 2. Its turns appear here once it is written.
-                    </p>
-                  </div>
-                )}
-              </Card>
-
-              <Card title="Results" subtitle="From the local evaluator, compared with the previous run.">
-                {state.summary ? (
-                  <ResultPanel summary={state.summary} baseline={baseline} source={state.outcomesSource} />
-                ) : (
-                  <p className="text-sm text-slate-500">
-                    {running
-                      ? "Results appear when the evaluator has finished."
-                      : "Start a run to see pass / partial / fail, the pass rate and the average score."}
-                  </p>
-                )}
-                <EvaluatorFiles
-                  ready={state.stages.evaluate.status === "done"}
-                  folder={runPath}
-                />
-              </Card>
-            </div>
-
-            <div className="space-y-6">
-              <Card
-                title={`${stageDef.step} · ${stageDef.title}`}
-                action={<StageStatusBadge status={stageState.status} />}
-              >
-                <dl key={selectedStage} className="kc-fade-up space-y-2.5 text-sm">
-                  <Detail label="Input">
-                    <code className="text-slate-800">{stageDef.input}</code>
-                  </Detail>
-                  <Detail label="Output">
-                    <code className="text-slate-800">{stageDef.output}</code>
-                  </Detail>
-                  <Detail label="How">{stageDef.how}</Detail>
-                  {stageState.startedAt !== undefined && stageState.endedAt !== undefined && (
-                    <Detail label="Took">{formatDuration(stageState.endedAt - stageState.startedAt)}</Detail>
-                  )}
-                </dl>
-                {stageState.error && (
-                  <p role="alert" className="mt-3 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-800">
-                    {stageState.error}
-                  </p>
-                )}
-                {DATASET_STAGES.has(selectedStage) && (
-                  <p className="mt-3 text-xs text-slate-500">
-                    Dataset scripts, called by the same Start run button.
-                  </p>
-                )}
-                {stageLog.length > 0 && (
-                  <ol className="mt-3 max-h-48 space-y-1 overflow-y-auto border-t border-slate-100 pt-3 font-mono text-xs">
-                    {stageLog.map((line, index) => (
-                      <li
-                        key={index}
-                        className={`kc-fade-up ${
-                          line.tone === "error"
-                            ? "text-red-700"
-                            : line.tone === "ok"
-                              ? "text-emerald-700"
-                              : "text-slate-600"
-                        }`}
-                      >
-                        <span className="text-slate-400 tabular-nums">{clockLabel(line.at)}</span> {line.text}
-                      </li>
-                    ))}
-                  </ol>
-                )}
-              </Card>
-
-              <Card title="Run folder" subtitle="Every stage writes its own file.">
-                <code className="block rounded-lg bg-slate-50 px-3 py-2 text-xs break-all text-slate-700 ring-1 ring-slate-200">
-                  {runPath}
-                </code>
-                <ul className="mt-3 space-y-1.5 text-sm">
-                  {RUN_FILES.map((file) => {
-                    const fileState = state.files[file];
-                    return (
-                      <li key={file} className="flex items-center gap-2">
-                        {fileState === "written" ? (
-                          <span key="written" className="kc-pop">
-                            <CheckIcon className="size-4 text-emerald-600" aria-label="written" />
-                          </span>
-                        ) : fileState === "reused" ? (
-                          <SkipIcon className="size-4 text-slate-400" aria-label="reused" />
-                        ) : (
-                          <FileIcon className="size-4 text-slate-300" aria-label="not written yet" />
-                        )}
-                        <code className={`transition-colors duration-300 ${fileState ? "text-slate-800" : "text-slate-400"}`}>
-                          {file}
-                        </code>
-                        {fileState === "reused" && <span className="text-xs text-slate-400">reused</span>}
-                      </li>
-                    );
-                  })}
-                </ul>
-                <dl className="mt-4 space-y-1.5 border-t border-slate-100 pt-3 text-xs">
-                  <Meta label="Chat UI" value={`${RUN_CONTEXT.chatUiBranch} @ ${RUN_CONTEXT.commit}`} />
-                  <Meta label="Runner" value={RUN_CONTEXT.runnerBranch} />
-                  <Meta label="Model" value={RUN_CONTEXT.model} />
-                  <Meta label="Conversation" value={conversationId ?? "–"} />
-                  <Meta
-                    label="Thresholds"
-                    value={`pass ≥ ${RUN_CONTEXT.evaluatorThresholds.pass} · partial ≥ ${RUN_CONTEXT.evaluatorThresholds.partial}`}
-                  />
-                </dl>
-              </Card>
-            </div>
-          </div>
-
-          <Card title="Run history" subtitle="Newest first. Demo runs stay in this tab only.">
+          {error && <Banner tone="error">{error}</Banner>}
+          <NewRun running={running} status={status} start={start} stop={stop} stopping={!!job?.stop_requested} />
+          {job && <JobView job={job} />}
+          <Card title="Run history" subtitle="Every chatbot test, newest first, with the evaluator's report.">
             <RunHistory rows={history} />
           </Card>
         </div>
@@ -364,117 +54,448 @@ export function EvalPipelinePage() {
   );
 }
 
-const FILE_FORMATS: Record<(typeof EVALUATOR_FILES)[number], { label: string; hint: string }> = {
-  "evaluation_report.pdf": { label: "PDF", hint: "Report to share" },
-  "evaluation.csv": { label: "CSV", hint: "One row per turn, for Excel" },
-  "evaluation.json": { label: "JSON", hint: "Everything; read by the Report stage" },
+// --- services -----------------------------------------------------------------------------
+
+function ServiceChips({ status }: { status: Status | null }) {
+  if (!status) return null;
+  const { chat, gemini, evaluator } = status;
+  return (
+    <ul className="flex flex-wrap gap-2 text-xs">
+      <Chip
+        ok={chat.reachable}
+        label={chat.reachable ? `Chat app: ${chat.catalog_active ? `${chat.products} products active` : "no catalog"}` : "Chat app: offline"}
+        title={`${chat.ui_url} (API ${chat.api_url})`}
+      />
+      <Chip
+        ok={gemini.configured}
+        warn={!gemini.configured}
+        label={gemini.configured ? `Q&A: Gemini (${gemini.model})` : "Q&A: offline generator"}
+        title={gemini.configured ? "GEMINI_API_KEY is set in Automate_upto_catalog/.env" : "No GEMINI_API_KEY in Automate_upto_catalog/.env: Q&A files come from the offline generator"}
+      />
+      <Chip
+        ok={evaluator.configured && evaluator.reachable}
+        label={!evaluator.configured ? "Evaluator: not set" : evaluator.reachable ? "Evaluator: ready" : "Evaluator: unreachable"}
+        title={evaluator.url ?? "Set KC_EVALUATOR_URL in runner/.env"}
+      />
+    </ul>
+  );
+}
+
+function Chip({ ok, warn, label, title }: { ok: boolean; warn?: boolean; label: string; title: string }) {
+  const tone = ok
+    ? "bg-emerald-50 text-emerald-700 ring-emerald-200"
+    : warn
+      ? "bg-amber-50 text-amber-800 ring-amber-200"
+      : "bg-red-50 text-red-700 ring-red-200";
+  const Icon = ok ? CheckIcon : warn ? AlertIcon : XIcon;
+  return (
+    <li title={title} className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 font-medium ring-1 ${tone}`}>
+      <Icon className="size-3.5" />
+      {label}
+    </li>
+  );
+}
+
+// --- starting a run -----------------------------------------------------------------------
+
+function NewRun(props: {
+  running: boolean;
+  stopping: boolean;
+  status: Status | null;
+  start: ReturnType<typeof usePipeline>["start"];
+  stop: ReturnType<typeof usePipeline>["stop"];
+}) {
+  const { running, status } = props;
+  const [text, setText] = useState(() => localStorage.getItem(URLS_KEY) ?? "");
+  const [maxProducts, setMaxProducts] = useState(200);
+  const [turns, setTurns] = useState("");
+  const [headed, setHeaded] = useState(false);
+  const [newQa, setNewQa] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  const urls = parseUrls(text);
+
+  useEffect(() => localStorage.setItem(URLS_KEY, text), [text]);
+
+  const onStart = async () => {
+    setProblem(null);
+    try {
+      await props.start(urls, {
+        max_products: maxProducts,
+        turns: turns ? Number(turns) : null,
+        headed,
+        new_qa: newQa,
+      });
+    } catch (exc) {
+      setProblem(exc instanceof Error ? exc.message : String(exc));
+    }
+  };
+
+  return (
+    <Card
+      title="Test shops"
+      subtitle="Paste one shop URL per line. Each shop goes through all 7 steps below, then the next shop starts."
+    >
+      <div className="grid gap-5 lg:grid-cols-[1fr_18rem]">
+        <div>
+          <label htmlFor="urls" className="mb-1.5 block text-sm font-medium text-slate-700">
+            Shop URLs <span className="font-normal text-slate-500">(Shopify shops)</span>
+          </label>
+          <textarea
+            id="urls"
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+            disabled={running}
+            rows={4}
+            placeholder={"https://kurand.jp\nhttps://kanademono.design"}
+            className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-sm shadow-sm focus:border-brand-500 focus:ring-2 focus:ring-brand-200 focus:outline-none disabled:bg-slate-50 disabled:text-slate-500"
+          />
+          <p className="mt-1 text-xs text-slate-500">
+            {urls.length === 0 ? "No URLs yet." : `${urls.length} shop${urls.length > 1 ? "s" : ""}, run one after another.`}
+          </p>
+        </div>
+
+        <fieldset disabled={running} className="space-y-3 text-sm">
+          <legend className="mb-1.5 text-sm font-medium text-slate-700">Options</legend>
+          <NumberField label="Products per shop" value={String(maxProducts)} onChange={(v) => setMaxProducts(Number(v) || 1)} hint="at most" />
+          <NumberField label="Questions to ask" value={turns} placeholder="all" onChange={setTurns} hint="first N; empty = all" />
+          <Check checked={newQa} onChange={setNewQa} label="Write a new Q&A file" hint="otherwise a Q&A file that still fits the catalog is kept" />
+          <Check checked={headed} onChange={setHeaded} label="Show the browser" hint="watch the upload and the chat" />
+        </fieldset>
+      </div>
+
+      <SetupNotes status={status} />
+
+      <div className="mt-4 flex flex-wrap items-center gap-3 border-t border-slate-100 pt-4">
+        {running ? (
+          <button
+            type="button"
+            onClick={() => props.stop().catch((e) => setProblem(String(e.message ?? e)))}
+            disabled={props.stopping}
+            className="flex items-center gap-2 rounded-lg border border-red-200 bg-white px-4 py-2 text-sm font-medium text-red-700 transition hover:bg-red-50 active:scale-95 disabled:opacity-60"
+          >
+            <StopIcon className="size-4" />
+            {props.stopping ? "Stopping…" : "Stop"}
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={onStart}
+            disabled={urls.length === 0}
+            className="group flex items-center gap-2 rounded-lg bg-brand-600 px-4 py-2 text-sm font-medium text-white shadow-sm transition hover:bg-brand-700 active:scale-95 disabled:cursor-not-allowed disabled:bg-slate-300"
+          >
+            <PlayIcon className="size-4 transition-transform group-hover:translate-x-0.5" />
+            Start
+          </button>
+        )}
+        {problem && <p role="alert" className="text-sm text-red-700">{problem}</p>}
+        {props.stopping && <p className="text-sm text-slate-600">The current step finishes, then the run stops.</p>}
+      </div>
+    </Card>
+  );
+}
+
+function SetupNotes({ status }: { status: Status | null }) {
+  if (!status) return null;
+  const notes: ReactNode[] = [];
+  if (!status.chat.reachable) {
+    notes.push(
+      <>
+        The chat app is not running (<code>{status.chat.api_url}</code>). Start it first: step 4 uploads the catalog and
+        step 5 chats in it.
+      </>,
+    );
+  }
+  if (!status.evaluator.configured) {
+    notes.push(
+      <>
+        No evaluator address: runs stop after step 5 (Chat). Add <code>KC_EVALUATOR_URL=http://…:8090</code> to{" "}
+        <code>runner/.env</code>.
+      </>,
+    );
+  } else if (!status.evaluator.reachable) {
+    notes.push(<>The evaluator at <code>{status.evaluator.url}</code> does not answer: step 6 will fail.</>);
+  }
+  if (notes.length === 0) return null;
+  return (
+    <ul className="mt-4 space-y-2">
+      {notes.map((note, i) => (
+        <li key={i}>
+          <Banner tone="warn">{note}</Banner>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+// --- one job ------------------------------------------------------------------------------
+
+function JobView({ job }: { job: Job }) {
+  const running = job.status === "running";
+  const [picked, setPicked] = useState<number | null>(null);
+  const [stageFilter, setStageFilter] = useState<StageId | null>(null);
+  const [selectedTurn, setSelectedTurn] = useState<number | null>(null);
+  const now = useNow(running);
+
+  // Follow the running shop unless the user picked one; a new job starts fresh.
+  useEffect(() => {
+    setPicked(null);
+    setStageFilter(null);
+    setSelectedTurn(null);
+  }, [job.id]);
+  const index = picked ?? defaultShopIndex(job);
+  const shop = job.shops[Math.min(index, job.shops.length - 1)];
+
+  const pick = (i: number) => {
+    setPicked(i);
+    setStageFilter(null);
+    setSelectedTurn(null);
+  };
+
+  return (
+    <>
+      <Card
+        title={jobTitle(job)}
+        subtitle={`Started ${new Date(job.started * 1000).toLocaleTimeString()} · ${formatDuration((job.finished ?? now) - job.started)}`}
+      >
+        {job.shops.length > 1 && <ShopTabs job={job} selected={job.shops.indexOf(shop)} onSelect={pick} />}
+        <ShopHeader shop={shop} />
+        <PipelineStages
+          stages={shop.stages}
+          selected={stageFilter}
+          onSelect={(id) => setStageFilter(stageFilter === id ? null : id)}
+          now={now}
+        />
+      </Card>
+
+      <div className="grid gap-6 lg:grid-cols-5">
+        <div className="space-y-6 lg:col-span-3">
+          <Card title="Conversation" subtitle="The Q&A file's questions, asked one by one in the chat app.">
+            {shop.turns.length > 0 ? (
+              <TurnGrid
+                turns={shop.turns}
+                activeTurn={activeTurnIndex(shop.turns)}
+                selected={selectedTurn}
+                onSelect={(i) => setSelectedTurn(i === selectedTurn ? null : i)}
+                running={running}
+              />
+            ) : (
+              <p className="text-sm text-slate-500">The questions appear here once step 3 has written the Q&A file.</p>
+            )}
+          </Card>
+          <Card title="Result" subtitle="From the evaluator, compared with the previous run of this shop.">
+            {shop.result?.evaluation ? (
+              <ResultPanel evaluation={shop.result.evaluation} comparison={shop.result.comparison} />
+            ) : (
+              <p className="text-sm text-slate-500">
+                {shop.status === "running" || shop.status === "queued"
+                  ? "The pass rate appears here after step 6 (Evaluate)."
+                  : "No evaluation for this shop in this run."}
+              </p>
+            )}
+            <Files files={shop.files} />
+          </Card>
+        </div>
+        <div className="lg:col-span-2">
+          <LogPanel shop={shop} filter={stageFilter} onClear={() => setStageFilter(null)} />
+        </div>
+      </div>
+    </>
+  );
+}
+
+function jobTitle(job: Job): string {
+  const done = job.shops.filter((s) => s.status === "done").length;
+  const of = `${done} of ${job.shops.length} shop${job.shops.length > 1 ? "s" : ""} done`;
+  switch (job.status) {
+    case "running":
+      return job.stop_requested ? `Stopping… (${of})` : `Running (${of})`;
+    case "done":
+      return `Finished: ${of}`;
+    case "partial":
+      return `Finished with problems: ${of}`;
+    case "failed":
+      return "Finished: no shop completed";
+    case "stopped":
+      return `Stopped (${of})`;
+  }
+}
+
+const SHOP_TONE: Record<ShopRun["status"], string> = {
+  queued: "text-slate-500",
+  running: "text-brand-700",
+  done: "text-emerald-700",
+  failed: "text-red-700",
+  stopped: "text-amber-800",
+  skipped: "text-slate-400",
 };
 
-/** The three files the evaluator gives back. Download buttons stay off until connected. */
-function EvaluatorFiles({ ready, folder }: { ready: boolean; folder: string }) {
-  const order = ["evaluation_report.pdf", "evaluation.csv", "evaluation.json"] as const;
+function shopLine(shop: ShopRun): string {
+  const stage = currentStage(shop);
+  const ev = shop.result?.evaluation;
+  switch (shop.status) {
+    case "queued":
+      return "waiting";
+    case "skipped":
+      return "not run";
+    case "running":
+      return stage ? `step ${stage.step} of 7 · ${stage.title}` : "starting";
+    case "done":
+      return ev ? `${formatPercent(ev.pass_rate)} pass` : "done";
+    case "failed":
+      return stage ? `failed at step ${stage.step} · ${stage.title}` : "failed";
+    case "stopped":
+      return "stopped";
+  }
+}
+
+function ShopTabs({ job, selected, onSelect }: { job: Job; selected: number; onSelect: (i: number) => void }) {
   return (
-    <div className="mt-5 border-t border-slate-100 pt-4">
-      <p className="text-sm font-medium text-slate-700">Evaluator results</p>
-      <ul className="mt-2 grid gap-2 sm:grid-cols-3">
-        {order.map((file) => (
-          <li
-            key={file}
-            className={`flex items-center gap-3 rounded-xl px-3 py-2.5 ring-1 ${
-              ready ? "bg-white ring-slate-200" : "bg-slate-50 ring-slate-100"
+    <ol className="mb-4 flex flex-wrap gap-2" aria-label="Shops in this run">
+      {job.shops.map((shop, i) => (
+        <li key={shop.url}>
+          <button
+            type="button"
+            onClick={() => onSelect(i)}
+            aria-pressed={i === selected}
+            className={`flex items-center gap-2 rounded-lg px-3 py-2 text-left text-sm ring-1 transition hover:bg-slate-50 ${
+              i === selected ? "bg-brand-50 ring-brand-300" : "bg-white ring-slate-200"
             }`}
           >
-            <span
-              className={`rounded-md px-1.5 py-0.5 text-[11px] font-semibold ${
-                ready ? "bg-brand-50 text-brand-700" : "bg-slate-100 text-slate-400"
-              }`}
-            >
-              {FILE_FORMATS[file].label}
+            <span className="flex size-5 items-center justify-center rounded-full bg-slate-100 text-[11px] font-semibold text-slate-600">
+              {i + 1}
             </span>
-            <span className="min-w-0 flex-1">
-              <code className={`block truncate text-xs ${ready ? "text-slate-800" : "text-slate-400"}`}>{file}</code>
-              <span className="block text-[11px] text-slate-500">{FILE_FORMATS[file].hint}</span>
+            <span>
+              <span className="block font-medium text-slate-900">{shop.store}</span>
+              <span className={`flex items-center gap-1 text-xs ${SHOP_TONE[shop.status]}`}>
+                {shop.status === "running" && <Spinner />}
+                {shopLine(shop)}
+              </span>
             </span>
-            <button
-              type="button"
-              disabled
-              title={ready ? "Demo: no real file yet (available once the runner is connected)" : "Not written yet"}
-              className="rounded-md p-1.5 text-slate-400 disabled:cursor-not-allowed"
-              aria-label={`Download ${file}`}
-            >
-              <DownloadIcon className="size-4" />
-            </button>
-          </li>
-        ))}
-      </ul>
-      <p className="mt-2 text-xs text-slate-500">
-        {ready ? (
-          <>
-            Saved in <code className="break-all">{folder}</code>. Demo: no real files yet.
-          </>
-        ) : (
-          "Downloaded from the evaluator site at the end of stage 5."
-        )}
+          </button>
+        </li>
+      ))}
+    </ol>
+  );
+}
+
+function ShopHeader({ shop }: { shop: ShopRun }) {
+  const facts = [
+    shop.facts.products !== undefined && `${shop.facts.products} products`,
+    shop.facts.qa_turns !== undefined && `${shop.facts.qa_turns} Q&A turns (${shop.facts.qa_source})`,
+    shop.run_id && `run ${shop.run_id}`,
+  ].filter(Boolean);
+  return (
+    <div className="mb-3 space-y-2">
+      <p className="flex flex-wrap items-baseline gap-x-3 gap-y-1 text-sm">
+        <a href={shop.url.startsWith("http") ? shop.url : `https://${shop.url}`} target="_blank" rel="noreferrer" className="font-semibold text-slate-900 hover:underline">
+          {shop.store}
+        </a>
+        <span className={SHOP_TONE[shop.status]}>{shopLine(shop)}</span>
+        <span className="text-xs text-slate-500">
+          {stagesDone(shop)} of 7 steps done{facts.length ? ` · ${facts.join(" · ")}` : ""}
+        </span>
       </p>
+      {shop.error && <Banner tone="error">{shop.error}</Banner>}
     </div>
   );
 }
 
-/** − value + control in the same style as the dropdowns (no browser number spinner). */
-function Stepper(props: {
-  id: string;
-  value: number;
-  min: number;
-  max: number;
-  unit: string;
-  disabled?: boolean;
-  onChange: (value: number) => void;
-}) {
-  const { value, min, max, disabled, onChange } = props;
-  const stepButton =
-    "flex w-10 items-center justify-center text-lg leading-none text-slate-500 transition hover:bg-brand-50 hover:text-brand-700 active:scale-90 disabled:cursor-not-allowed disabled:text-slate-300 disabled:hover:bg-transparent focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-brand-500";
+// --- files and log ------------------------------------------------------------------------
+
+const DATASET_FILES = ["Catalog CSV", "Q&A file", "Raw scrape", "Upload screenshot"];
+const RESULT_FILES: [string, string][] = [
+  ["evaluation_report.pdf", "Evaluation report (PDF)"],
+  ["evaluation.csv", "Evaluation (CSV)"],
+  ["evaluation.json", "Evaluation (JSON)"],
+  ["summary.md", "Summary"],
+  ["conversation.json", "Conversation (JSON)"],
+  ["run.log", "Runner log"],
+];
+
+function Files({ files }: { files: Record<string, string> }) {
+  const dataset = DATASET_FILES.filter((name) => files[name]).map((name) => [name, name] as [string, string]);
+  const results = RESULT_FILES.filter(([name]) => files[name]);
+  if (dataset.length + results.length === 0) return null;
+  const list = (title: string, items: [string, string][]) =>
+    items.length > 0 && (
+      <div>
+        <p className="mb-1.5 text-xs font-medium tracking-wide text-slate-500 uppercase">{title}</p>
+        <ul className="space-y-1">
+          {items.map(([key, label]) => (
+            <li key={key} className="flex items-center gap-2 text-sm">
+              <a href={fileUrl(files[key], true)} target="_blank" rel="noreferrer" className="min-w-0 flex-1 truncate text-brand-700 hover:underline" title={files[key]}>
+                {label}
+              </a>
+              <a href={fileUrl(files[key])} className="rounded p-1 text-slate-500 hover:bg-slate-100 hover:text-slate-800" aria-label={`Download ${label}`}>
+                <DownloadIcon className="size-4" />
+              </a>
+            </li>
+          ))}
+        </ul>
+      </div>
+    );
   return (
-    <div
-      className={`flex h-[38px] w-full max-w-[12rem] overflow-hidden rounded-lg border bg-white shadow-sm transition focus-within:border-brand-500 focus-within:ring-2 focus-within:ring-brand-200 ${
-        disabled ? "border-slate-300 bg-slate-50 shadow-none" : "border-slate-300 hover:border-brand-500"
-      }`}
-    >
-      <button
-        type="button"
-        className={stepButton}
-        disabled={disabled || value <= min}
-        onClick={() => onChange(clamp(value - 1, min, max))}
-        aria-label="One second less"
-      >
-        −
-      </button>
-      <label className="flex flex-1 items-center justify-center gap-1 border-x border-slate-200">
-        <input
-          id={props.id}
-          type="text"
-          inputMode="numeric"
-          value={value}
-          disabled={disabled}
-          onChange={(event) => onChange(clamp(Number(event.target.value.replace(/\D/g, "")), min, max))}
-          onKeyDown={(event) => {
-            if (event.key === "ArrowUp") onChange(clamp(value + 1, min, max));
-            if (event.key === "ArrowDown") onChange(clamp(value - 1, min, max));
-          }}
-          className="w-8 bg-transparent text-right text-sm font-medium text-slate-800 tabular-nums focus:outline-none disabled:text-slate-400"
-        />
-        <span className="text-sm text-slate-500">{props.unit}</span>
-      </label>
-      <button
-        type="button"
-        className={stepButton}
-        disabled={disabled || value >= max}
-        onClick={() => onChange(clamp(value + 1, min, max))}
-        aria-label="One second more"
-      >
-        +
-      </button>
+    <div className="mt-5 grid gap-4 border-t border-slate-100 pt-4 sm:grid-cols-2">
+      {list("Test results", results)}
+      {list("Dataset", dataset)}
     </div>
   );
+}
+
+function LogPanel({ shop, filter, onClear }: { shop: ShopRun; filter: StageId | null; onClear: () => void }) {
+  const lines = useMemo(() => (filter ? shop.log.filter((l) => l.stage === filter) : shop.log), [shop.log, filter]);
+  const box = useRef<HTMLOListElement>(null);
+  const stick = useRef(true);
+
+  useEffect(() => {
+    if (box.current && stick.current) box.current.scrollTop = box.current.scrollHeight;
+  }, [lines.length, filter]);
+
+  return (
+    <Card
+      title="Log"
+      subtitle={filter ? `Step ${STAGE_BY_ID[filter].step} · ${STAGE_BY_ID[filter].title} only` : "Click a step above to see only its lines."}
+      action={
+        filter && (
+          <button type="button" onClick={onClear} className="rounded-md px-2 py-1 text-xs text-brand-700 hover:bg-brand-50">
+            Show all
+          </button>
+        )
+      }
+    >
+      <ol
+        ref={box}
+        onScroll={(e) => {
+          const el = e.currentTarget;
+          stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+        }}
+        className="h-[32rem] space-y-0.5 overflow-y-auto rounded-lg bg-slate-950 p-3 font-mono text-[11.5px] leading-relaxed"
+      >
+        {lines.length === 0 && <li className="text-slate-500">Nothing yet.</li>}
+        {lines.map((line, i) => (
+          <li key={i} className={`break-words whitespace-pre-wrap ${line.tone === "error" ? "text-red-300" : "text-slate-200"}`}>
+            <span className="text-slate-500 tabular-nums">{new Date(line.t * 1000).toLocaleTimeString([], { hour12: false })}</span>{" "}
+            {!filter && <span className="text-sky-300">{STAGES.find((s) => s.id === line.stage)?.step ?? "·"} </span>}
+            {line.text}
+          </li>
+        ))}
+      </ol>
+    </Card>
+  );
+}
+
+// --- small pieces -------------------------------------------------------------------------
+
+/** Unix seconds, updated every second while `ticking`. */
+function useNow(ticking: boolean): number {
+  const [now, setNow] = useState(() => Date.now() / 1000);
+  useEffect(() => {
+    setNow(Date.now() / 1000);
+    if (!ticking) return;
+    const timer = window.setInterval(() => setNow(Date.now() / 1000), 1000);
+    return () => window.clearInterval(timer);
+  }, [ticking]);
+  return now;
 }
 
 function Card(props: { title: string; subtitle?: string; action?: ReactNode; children: ReactNode }) {
@@ -492,67 +513,52 @@ function Card(props: { title: string; subtitle?: string; action?: ReactNode; chi
   );
 }
 
-function Field(props: { label: string; htmlFor?: string; children: ReactNode }) {
+function Banner({ tone, children }: { tone: "warn" | "error"; children: ReactNode }) {
   return (
-    <div>
-      {props.htmlFor ? (
-        <label htmlFor={props.htmlFor} className="mb-1.5 block text-sm font-medium text-slate-700">
-          {props.label}
-        </label>
-      ) : (
-        <p className="mb-1.5 text-sm font-medium text-slate-700">{props.label}</p>
-      )}
-      {props.children}
-    </div>
-  );
-}
-
-function Detail(props: { label: string; children: ReactNode }) {
-  return (
-    <div className="grid grid-cols-[4.5rem_1fr] gap-2">
-      <dt className="text-slate-500">{props.label}</dt>
-      <dd className="min-w-0 break-words text-slate-700">{props.children}</dd>
-    </div>
-  );
-}
-
-function Meta({ label, value }: { label: string; value: string }) {
-  return (
-    <div className="grid grid-cols-[5.5rem_1fr] gap-2">
-      <dt className="text-slate-500">{label}</dt>
-      <dd className="min-w-0 font-mono break-all text-slate-700">{value}</dd>
-    </div>
-  );
-}
-
-function RunStatusLine({ status, clock }: { status: string; clock: number }) {
-  const text: Record<string, string> = {
-    idle: "No run yet.",
-    running: `Running… ${formatDuration(clock)} (simulated time)`,
-    completed: `Completed in ${formatDuration(clock)} (simulated time).`,
-    failed: "Failed. See the stage marked Failed.",
-    stopped: "Stopped.",
-  };
-  return (
-    <p
-      key={status}
-      role="status"
-      aria-live="polite"
-      className={`kc-fade-up flex items-center gap-2 text-sm ${
-        status === "failed" ? "text-red-700" : status === "completed" ? "text-emerald-700" : "text-slate-600"
+    <div
+      role={tone === "error" ? "alert" : undefined}
+      className={`flex items-start gap-2.5 rounded-xl px-4 py-3 text-sm ${
+        tone === "error" ? "bg-red-50 text-red-800" : "bg-amber-50 text-amber-900"
       }`}
     >
-      {status === "running" && <Spinner />}
-      {text[status]}
-    </p>
+      <AlertIcon className="mt-0.5 size-4 shrink-0" />
+      <p className="min-w-0 break-words">{children}</p>
+    </div>
   );
 }
 
-function clockLabel(ms: number): string {
-  const total = Math.floor(ms / 1000);
-  return `${String(Math.floor(total / 60)).padStart(2, "0")}:${String(total % 60).padStart(2, "0")}`;
+function NumberField(props: { label: string; value: string; hint: string; placeholder?: string; onChange: (v: string) => void }) {
+  return (
+    <label className="flex items-center justify-between gap-3">
+      <span>
+        <span className="block text-slate-700">{props.label}</span>
+        <span className="block text-xs text-slate-500">{props.hint}</span>
+      </span>
+      <input
+        type="text"
+        inputMode="numeric"
+        value={props.value}
+        placeholder={props.placeholder}
+        onChange={(e) => props.onChange(e.target.value.replace(/\D/g, "").slice(0, 4))}
+        className="w-20 rounded-lg border border-slate-300 px-2 py-1.5 text-right text-sm tabular-nums shadow-sm focus:border-brand-500 focus:ring-2 focus:ring-brand-200 focus:outline-none disabled:bg-slate-50"
+      />
+    </label>
+  );
 }
 
-function clamp(value: number, min: number, max: number): number {
-  return Number.isFinite(value) ? Math.min(max, Math.max(min, value)) : min;
+function Check(props: { checked: boolean; label: string; hint: string; onChange: (v: boolean) => void }) {
+  return (
+    <label className="flex items-start gap-2">
+      <input
+        type="checkbox"
+        checked={props.checked}
+        onChange={(e) => props.onChange(e.target.checked)}
+        className="mt-1 size-4 rounded border-slate-300 accent-brand-600"
+      />
+      <span>
+        <span className="block text-slate-700">{props.label}</span>
+        <span className="block text-xs text-slate-500">{props.hint}</span>
+      </span>
+    </label>
+  );
 }

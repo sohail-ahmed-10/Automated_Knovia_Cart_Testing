@@ -1,30 +1,35 @@
-# Evaluation pipeline dashboard (`dashboard/`)
+# Test pipeline dashboard (`dashboard/`)
 
-Dashboard for the automated Knovia Cart evaluation: one button runs the whole pipeline for a
-shop, and the results come back as JSON, CSV and PDF.
+The only UI of the Knovia Cart test pipeline. Paste shop URLs and press **Start**; each shop
+goes through seven steps, then the next shop starts:
 
-| # | Stage | Part | Output |
+| # | Step | Part | Output |
 |---|---|---|---|
-| 1 | Scrape catalog (shop website → catalog CSV) | Dataset | `datasets/<dataset>/<dataset>.csv`, `variants.csv` |
-| 2 | Q&A file (questions + correct answers); a reviewed `qa.txt` is kept | Dataset | `datasets/<dataset>/<dataset>_qa.txt` |
-| 3 | Load catalog into the chat UI (Playwright) | Runner | `run.json` |
-| 4 | Chat run in the chat UI (Playwright), download the conversation | Runner | `conversation.json` |
-| 5 | Local evaluator site | Runner | `evaluation.json`, `evaluation.csv`, `evaluation_report.pdf` |
-| 6 | Report | Runner | `summary.json` |
+| 1 | Scrape the shop's products | Build the dataset | `datasets/<dataset>/raw/` |
+| 2 | Format as the chat app's catalog | Build the dataset | `<dataset>.csv` |
+| 3 | Q&A file (kept when it still fits the catalog) | Build the dataset | `<dataset>_qa.txt` |
+| 4 | Upload and activate the catalog in the chat app | Build the dataset | active catalog |
+| 5 | Chat: ask every question in the chat UI | Test the chatbot | `conversation.json` |
+| 6 | Evaluate on the evaluator site | Test the chatbot | `evaluation_report.pdf`, `.csv`, `.json` |
+| 7 | Report, compared with the previous run | Test the chatbot | `summary.json`, `summary.md` |
 
-**Status: UI only.** "Start run" plays a simulated run in the browser; nothing is sent to the
-chat UI or the evaluator yet. The KANADEMONO verdicts are real (evaluation of 2026-12-08);
-times and the other shops' verdicts are simulated and labelled as such on the page.
+The page shows, for the shop you pick: the seven steps with their status and time, the
+questions as they are asked (verdicts after step 6), the result, every file to open or
+download, and the log (click a step to see only its lines). The run history at the bottom
+lists every run in `data/runs/` with its report.
 
 ## Run it
 
-```bash
+The page talks to the server (`server/`, port 5050), which also serves the built page:
+
+```powershell
 cd dashboard
 npm ci          # first time, or after package-lock.json changes
-npm run dev     # http://localhost:5174
+npm run build   # writes dist/; then open http://localhost:5050 (python -m server from the repo root)
 ```
 
-Port 5174 so it can run next to the Knovia Cart chat UI on 5173.
+To work on the page, keep the server running and use `npm run dev` (<http://localhost:5174>,
+hot reload; it forwards `/api` and `/files` to the server on 5050).
 
 | Script | What it does |
 |---|---|
@@ -35,16 +40,9 @@ Port 5174 so it can run next to the Knovia Cart chat UI on 5173.
 
 ## Code
 
-- `src/eval/EvalPipelinePage.tsx`: the page (setup, pipeline, conversation, results, run folder, history).
-- `src/eval/useDemoRun.ts`: the run as a reducer, played back from a script (`logic.ts`).
-  The real runner will replace this with `run.json` / `batch.json` read from the server.
-- `src/eval/mockData.ts`: stages, shops and the 2026-12-08 baseline.
-- `src/eval/types.ts`: types shaped like the planned `run.json` / `summary.json`.
+- `src/eval/EvalPipelinePage.tsx`: the page (shop URLs and options, the run, results, files, log, history).
+- `src/eval/api.ts`: calls the server; polls the current run every second while it runs.
+- `src/eval/types.ts`: the server's JSON (`server/jobs.py`); `logic.ts`: the seven steps and small helpers.
+- `PipelineStages`, `TurnGrid`, `ResultPanel`, `RunHistory`: the parts of the page.
 - Styles: Tailwind v4 with the chat UI's brand colours; animations (`kc-*` in `src/index.css`)
   turn off under `prefers-reduced-motion`.
-
-## Next
-
-- Batches: one URL or a list of URLs; pick one, n or all sites; run them one
-  after another; per-site results + a batch summary.
-- Connect to the runner (Python, Playwright on the chat UI) through a small server.

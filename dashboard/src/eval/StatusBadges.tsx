@@ -7,13 +7,12 @@ type IconType = ComponentType<SVGProps<SVGSVGElement>>;
 // Status colours follow HealthBadge (emerald / amber / red) and always come with an icon
 // and a label, so the state never depends on colour alone.
 export const STAGE_STATUS: Record<StageStatus, { label: string; className: string; Icon: IconType | null }> = {
-  ready: { label: "Ready", className: "bg-emerald-50 text-emerald-700 ring-emerald-200", Icon: CheckIcon },
-  missing: { label: "Missing", className: "bg-amber-50 text-amber-800 ring-amber-200", Icon: AlertIcon },
   pending: { label: "Waiting", className: "bg-slate-50 text-slate-500 ring-slate-200", Icon: ClockIcon },
   running: { label: "Running", className: "bg-brand-50 text-brand-700 ring-brand-200", Icon: null },
   done: { label: "Done", className: "bg-emerald-50 text-emerald-700 ring-emerald-200", Icon: CheckIcon },
   failed: { label: "Failed", className: "bg-red-50 text-red-700 ring-red-200", Icon: XIcon },
-  skipped: { label: "Reused", className: "bg-slate-50 text-slate-500 ring-slate-200", Icon: SkipIcon },
+  skipped: { label: "Not run", className: "bg-slate-50 text-slate-500 ring-slate-200", Icon: SkipIcon },
+  stopped: { label: "Stopped", className: "bg-amber-50 text-amber-800 ring-amber-200", Icon: AlertIcon },
 };
 
 export const VERDICT_STYLE: Record<
