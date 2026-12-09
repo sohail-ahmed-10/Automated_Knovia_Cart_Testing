@@ -1,6 +1,7 @@
 import { AlertIcon, CheckIcon, ClockIcon } from "../components/icons";
+import { pauseSecondsLeft } from "./logic";
 import { Spinner, VERDICT_STYLE, VerdictBadge } from "./StatusBadges";
-import type { Turn, Verdict } from "./types";
+import type { ChatPause, Turn, Verdict } from "./types";
 
 interface Props {
   turns: Turn[];
@@ -9,6 +10,10 @@ interface Props {
   onSelect: (index: number) => void;
   /** A run is going: the progress bar shimmers. */
   running?: boolean;
+  /** A rate-limit cool-down is going on. */
+  pause?: ChatPause | null;
+  /** Epoch seconds, ticking while a run is going (for the cool-down countdown). */
+  now?: number;
 }
 
 const PROBLEM: Partial<Record<Turn["status"], string>> = {
@@ -18,7 +23,7 @@ const PROBLEM: Partial<Record<Turn["status"], string>> = {
 };
 
 /** One cell per turn: waiting → answering → answered → verdict after the evaluator. */
-export function TurnGrid({ turns, activeTurn, selected, onSelect, running }: Props) {
+export function TurnGrid({ turns, activeTurn, selected, onSelect, running, pause, now }: Props) {
   const answered = turns.filter((t) => t.status !== "pending" && t.status !== "running").length;
   const evaluated = turns.some((t) => t.verdict);
   const current = selected ?? activeTurn;
@@ -31,7 +36,7 @@ export function TurnGrid({ turns, activeTurn, selected, onSelect, running }: Pro
           <span className="font-semibold text-slate-900 tabular-nums">{answered}</span> of {turns.length} questions
           asked
         </p>
-        <Legend evaluated={evaluated} />
+        <Legend evaluated={evaluated} notTested={turns.some((t) => PROBLEM[t.status])} />
       </div>
 
       <div
@@ -49,6 +54,8 @@ export function TurnGrid({ turns, activeTurn, selected, onSelect, running }: Pro
           style={{ width: `${turns.length ? (answered / turns.length) * 100 : 0}%` }}
         />
       </div>
+
+      {pause && <PauseNote pause={pause} now={now ?? Date.now() / 1000} />}
 
       <ol className="grid grid-cols-[repeat(auto-fill,minmax(2.75rem,1fr))] gap-1.5">
         {turns.map((turn, index) => {
@@ -83,7 +90,7 @@ export function TurnGrid({ turns, activeTurn, selected, onSelect, running }: Pro
           <div className="flex flex-wrap items-center gap-2">
             <span className="font-semibold text-slate-900">Turn {shown.number}</span>
             {shown.verdict && <VerdictBadge verdict={shown.verdict} score={shown.score ?? undefined} />}
-            {shown.seconds !== null && (
+            {shown.status === "answered" && shown.seconds !== null && (
               <span className="inline-flex items-center gap-1 text-xs text-slate-500">
                 <ClockIcon className="size-3" /> answered in {shown.seconds.toFixed(1)} s
               </span>
@@ -119,8 +126,32 @@ function cellLabel(turn: Turn): string {
   if (turn.verdict) return `${VERDICT_STYLE[turn.verdict].label}, score ${(turn.score ?? 0).toFixed(2)}`;
   if (turn.status === "running") return "answering";
   if (PROBLEM[turn.status]) return PROBLEM[turn.status]!;
-  if (turn.seconds !== null) return `answered in ${turn.seconds.toFixed(1)} s`;
+  if (turn.status === "answered") return turn.seconds !== null ? `answered in ${turn.seconds.toFixed(1)} s` : "answered";
   return "waiting";
+}
+
+/** After a rate-limit refusal the runner waits before the next question: say so, with a countdown. */
+function PauseNote({ pause, now }: { pause: ChatPause; now: number }) {
+  const left = pauseSecondsLeft(pause, now);
+  return (
+    <p
+      role="status"
+      className="kc-fade-up flex flex-wrap items-center gap-x-2 gap-y-1 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-900 ring-1 ring-amber-200"
+    >
+      <ClockIcon className="size-3.5 shrink-0" />
+      <span className="font-medium">Rate limit hit: cooling down.</span>
+      <span>
+        {left > 0 ? (
+          <>
+            Next question in <span className="font-semibold tabular-nums">{left} s</span>
+          </>
+        ) : (
+          "Sending the next question…"
+        )}
+        {pause.limit ? ` · now at most ${pause.limit} per minute` : ""}
+      </span>
+    </p>
+  );
 }
 
 function cellClass(turn: Turn, active: boolean): string {
@@ -152,7 +183,7 @@ function CellIcon({ turn, active }: { turn: Turn; active: boolean }) {
   return <span className="size-3" />;
 }
 
-function Legend({ evaluated }: { evaluated: boolean }) {
+function Legend({ evaluated, notTested }: { evaluated: boolean; notTested: boolean }) {
   const verdicts: Verdict[] = ["pass", "partial", "fail"];
   return (
     <ul className="flex flex-wrap items-center gap-3 text-xs text-slate-600">
@@ -182,6 +213,14 @@ function Legend({ evaluated }: { evaluated: boolean }) {
             </span>
             Answered
           </li>
+          {notTested && (
+            <li className="flex items-center gap-1.5">
+              <span className="flex size-4 items-center justify-center rounded bg-amber-50 ring-1 ring-amber-300">
+                <AlertIcon className="size-2.5 text-amber-900" />
+              </span>
+              Not tested
+            </li>
+          )}
         </>
       )}
     </ul>

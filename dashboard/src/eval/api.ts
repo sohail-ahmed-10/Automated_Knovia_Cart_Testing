@@ -80,5 +80,16 @@ export function usePipeline() {
     setJob(await call<Job>("/api/jobs/current/stop", { method: "POST" }));
   }, []);
 
-  return { job, status, history, error, start, stop, refreshStatus };
+  /** Deletes one run folder on the server, then reloads the history. Throws the server's reason. */
+  const deleteRun = useCallback(
+    async (dataset: string, runId: string) => {
+      await call<{ deleted: string }>(`/api/runs/${encodeURIComponent(dataset)}/${encodeURIComponent(runId)}`, {
+        method: "DELETE",
+      });
+      refreshHistory();
+    },
+    [refreshHistory],
+  );
+
+  return { job, status, history, error, start, stop, deleteRun, refreshStatus };
 }
