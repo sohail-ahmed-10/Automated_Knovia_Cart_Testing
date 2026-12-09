@@ -1,0 +1,102 @@
+"""Client for the Knovia Chatbot Evaluator's HTTP API (the same calls its web page makes).
+
+Flow for one evaluation:
+
+    POST /api/upload                          conversation JSON   -> {upload_id, stats}
+    POST /api/uploads/{upload_id}/answer-key  qa.txt
+    POST /api/evaluate/{upload_id}                                 -> {id, status}
+    GET  /api/runs/{run_id}                   until status is no longer queued / running
+    GET  /api/results/{run_id}/export?format=json|csv|pdf
+
+The API is described by the evaluator itself at /openapi.json.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+import httpx
+
+#: Statuses that mean "still working" (the evaluator page polls while it sees these).
+IN_PROGRESS = ("queued", "running")
+
+
+class EvaluatorError(RuntimeError):
+    pass
+
+
+class EvaluatorClient:
+    def __init__(self, base_url: str, timeout_s: float = 60.0, transport: httpx.BaseTransport | None = None) -> None:
+        self.base_url = base_url.rstrip("/")
+        self._http = httpx.Client(base_url=self.base_url, timeout=timeout_s, transport=transport)
+
+    def close(self) -> None:
+        self._http.close()
+
+    def __enter__(self) -> EvaluatorClient:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
+
+    # -- calls ---------------------------------------------------------------
+
+    def health(self) -> dict[str, Any]:
+        return self._json("GET", "/api/health")
+
+    def upload_conversation(self, path: Path) -> dict[str, Any]:
+        with path.open("rb") as fh:
+            return self._json("POST", "/api/upload", files={"file": (path.name, fh, "application/json")})
+
+    def set_answer_key(self, upload_id: str, path: Path) -> dict[str, Any]:
+        with path.open("rb") as fh:
+            return self._json(
+                "POST", f"/api/uploads/{upload_id}/answer-key", files={"file": (path.name, fh, "text/plain")}
+            )
+
+    def start_evaluation(self, upload_id: str) -> dict[str, Any]:
+        return self._json("POST", f"/api/evaluate/{upload_id}")
+
+    def run_status(self, run_id: str) -> dict[str, Any]:
+        return self._json("GET", f"/api/runs/{run_id}")
+
+    def export(self, run_id: str, fmt: str) -> bytes:
+        response = self._request("GET", f"/api/results/{run_id}/export", params={"format": fmt})
+        return response.content
+
+    # -- plumbing ------------------------------------------------------------
+
+    def _request(self, method: str, path: str, **kwargs: Any) -> httpx.Response:
+        try:
+            response = self._http.request(method, path, **kwargs)
+        except httpx.HTTPError as exc:
+            raise EvaluatorError(f"{method} {self.base_url}{path} failed: {exc}") from exc
+        if response.status_code >= 400:
+            raise EvaluatorError(f"{method} {path} returned {response.status_code}: {_error_text(response)}")
+        return response
+
+    def _json(self, method: str, path: str, **kwargs: Any) -> dict[str, Any]:
+        response = self._request(method, path, **kwargs)
+        try:
+            data = response.json()
+        except ValueError as exc:
+            raise EvaluatorError(f"{method} {path}: the answer is not JSON") from exc
+        if not isinstance(data, dict):
+            raise EvaluatorError(f"{method} {path}: expected a JSON object, got {type(data).__name__}")
+        return data
+
+
+def _error_text(response: httpx.Response) -> str:
+    """The evaluator's own message (FastAPI 'detail', or 'message' + 'errors'), else the body."""
+    try:
+        data = response.json()
+    except ValueError:
+        return response.text[:300]
+    if isinstance(data, dict):
+        detail = data.get("detail") or data.get("message")
+        if isinstance(detail, list):  # FastAPI validation errors
+            return "; ".join(f"{'.'.join(map(str, d.get('loc', [])))}: {d.get('msg')}" for d in detail)[:300]
+        if detail:
+            return str(detail)[:300]
+    return str(data)[:300]

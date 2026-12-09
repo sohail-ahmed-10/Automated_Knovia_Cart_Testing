@@ -1,0 +1,100 @@
+<!doctype html>
+<!--
+  A stand-in for the Knovia Cart chat UI with the same labels the runner uses.
+  Lines containing SLOW never finish; lines containing FAIL get an error answer; LIMIT and
+  BUSY get the chat app's two rate-limit refusals (status "blocked"); JALIMIT gets the
+  Japanese refusal; LATE shows its refusal 0.7 s after the Stop button goes away (the real
+  UI types answers out).
+  ?offline keeps the message box disabled, like the real UI when the API is down.
+-->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Fake chat</title>
+  </head>
+  <body>
+    <button type="button" id="new">New chat</button>
+    <button type="button" id="download" aria-label="Download this conversation as JSON" disabled>Download</button>
+    <ol id="log"></ol>
+    <form id="form">
+      <textarea aria-label="Message" id="msg"></textarea>
+      <span id="action"></span>
+    </form>
+    <script>
+      const msg = document.getElementById("msg");
+      const action = document.getElementById("action");
+      const download = document.getElementById("download");
+      let turns = [];
+      let timer = null;
+      let pending = null;
+
+      if (location.search.includes("offline")) msg.disabled = true;
+
+      function showSend() {
+        action.innerHTML = '<button type="submit" aria-label="Send message">Send</button>';
+      }
+      function showStop() {
+        action.innerHTML = '<button type="button" aria-label="Stop answering" id="stop">Stop</button>';
+        document.getElementById("stop").onclick = () => finish("error", "Stopped.");
+      }
+      function finish(status, text) {
+        clearTimeout(timer);
+        turns.push({ turn: turns.length + 1, input: pending, output: { status, text, english: null, japanese: null, products: [], web_sources: [], request_id: "r" + turns.length } });
+        const li = document.createElement("li");
+        li.textContent = text;
+        document.getElementById("log").appendChild(li);
+        pending = null;
+        download.disabled = false;
+        showSend();
+        return li;
+      }
+      function send() {
+        const text = msg.value.trim();
+        if (!text || pending !== null) return;
+        pending = text;
+        msg.value = "";
+        showStop();
+        if (text.includes("SLOW")) return;
+        if (text.includes("LATE")) {
+          timer = setTimeout(() => {
+            const li = finish("blocked", "");
+            setTimeout(() => (li.textContent = "Please wait a moment before sending another message."), 700);
+          }, 50);
+        } else if (text.includes("JALIMIT")) {
+          timer = setTimeout(() => finish("blocked", "次のメッセージを送信する前に、少しお待ちください。"), 50);
+        } else if (text.includes("LIMIT")) {
+          timer = setTimeout(() => finish("blocked", "English:\nPlease wait a moment before sending another message."), 50);
+        } else if (text.includes("BUSY")) {
+          timer = setTimeout(() => finish("blocked", "English:\nThe AI provider is rate limiting requests. Please wait a minute and try again."), 50);
+        } else {
+          timer = setTimeout(() => finish(text.includes("FAIL") ? "error" : "ok", "Answer to: " + text), 300);
+        }
+      }
+      msg.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" && !e.shiftKey) {
+          e.preventDefault();
+          send();
+        }
+      });
+      document.getElementById("form").addEventListener("submit", (e) => {
+        e.preventDefault();
+        send();
+      });
+      document.getElementById("new").onclick = () => {
+        turns = [];
+        download.disabled = true;
+      };
+      download.onclick = () => {
+        const data = { conversation_id: "thread-123", title: "Fake", exported_at: new Date().toISOString(), turn_count: turns.length, turns };
+        const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: "application/json" }));
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = "conversation_fake_123.json";
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+      };
+      showSend();
+    </script>
+  </body>
+</html>
