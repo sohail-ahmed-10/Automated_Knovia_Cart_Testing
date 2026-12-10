@@ -102,8 +102,8 @@ def format_dataset(products_csv: Path, store: str, dataset: str, log) -> dict:
 def write_qa(catalog_csv: Path, store: str, dataset: str, log, new: bool = False) -> dict:
     """Writes data/datasets/<dataset>/<dataset>_qa.txt.
 
-    An existing Q&A file is kept when it still fits the catalog (same codes, names and
-    prices): it may have been reviewed, and runs can only be compared when they use the same
+    An existing Q&A file is kept when it still fits the catalog (names and prices) and the
+    assistant's answer style (see conversation.py): it may have been reviewed, and runs can only be compared when they use the same
     answer key. new=True (or a file that no longer fits) writes a new one; the old file is
     kept as <dataset>_qa.<time>.bak.txt."""
     qa_txt = dataset_dir(dataset) / f"{dataset}_qa.txt"
@@ -116,7 +116,7 @@ def write_qa(catalog_csv: Path, store: str, dataset: str, log, new: bool = False
             return {"qa_txt": qa_txt, "turns": turns, "generator": "existing file", "issues": [],
                     "kept": True}
         if problems and not new:
-            log(f"The existing {qa_txt.name} no longer fits the catalog ({problems[0]}); writing a new one")
+            log(f"The existing {qa_txt.name} no longer fits the catalog or the answer style ({problems[0]}); writing a new one")
         backup = qa_txt.with_name(f"{dataset}_qa.{time.strftime('%Y%m%d_%H%M%S')}.bak.txt")
         qa_txt.replace(backup)
         log(f"Previous Q&A file kept as {backup.name}")
@@ -127,7 +127,7 @@ def write_qa(catalog_csv: Path, store: str, dataset: str, log, new: bool = False
     if format_errors(qa_txt.read_text(encoding="utf-8")):
         raise RuntimeError(f"{qa_txt.name} does not follow the Q&A format")
     log(f"Q&A file: {info['turns']} turns via {info['generator']}"
-        + (f"; warnings: {info['issues']}" if info["issues"] else "; every code and price checked"))
+        + (f"; warnings: {info['issues']}" if info["issues"] else "; prices, totals and answer style checked"))
     return {"qa_txt": qa_txt, **info, "kept": False}
 
 

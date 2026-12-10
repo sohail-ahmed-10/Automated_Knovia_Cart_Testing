@@ -2,34 +2,47 @@
 Customer: Hi! I'm looking for a gift for a friend who loves tea.
 
 Correct answer (English):
-   How nice! Do you have a type of tea in mind, or shall I suggest a few?
+   How lovely, a tea gift is always a thoughtful choice! Do you have a type of tea in mind, or shall I suggest a few?
 
 [Turn 2]
 Customer: Something green and not too expensive, please.
 
 Correct answer (English):
-   Here are some green teas from our lineup:
-   - Morning Sencha (EX0012, ¥1,800, 100g): a light, grassy sencha that is easy to brew.
-   - Toasted Rice Genmaicha (EX0015, ¥1,200, 200g): green tea with roasted rice, mellow and nutty.
-   Would you like a gift box as well?
+   For a green tea gift, I'd suggest Morning Sencha, which is light and easy to brew, or Toasted Rice Genmaicha, which is mellow and nutty.
+
+   Would you like to hear more about either of them?
 
 [Turn 3]
-Customer: Is the Ceremonial Matcha in stock?
+Customer: Is the ceremonial matcha in stock?
 
 Correct answer (English):
-   Sorry, Ceremonial Matcha (EX0020, ¥4,500) is currently out of stock. A similar option that's available is Everyday Matcha (EX0021, ¥2,600, 40g).
+   Ceremonial Matcha is in our catalog, but it's currently out of stock. A similar option that's available is Everyday Matcha.
+
+   Would you like to take a look at that one instead?
 
 [Turn 4]
-Customer: Great, I'll take the Morning Sencha and the Everyday Matcha. What's the total?
+Customer: How much is the genmaicha?
 
 Correct answer (English):
-   Here's your selection:
-   - Morning Sencha (EX0012): ¥1,800
-   - Everyday Matcha (EX0021): ¥2,600
-   Total: ¥4,400 (shipping not included).
+   Toasted Rice Genmaicha is 1,200 JPY, and it's in stock.
+
+   Shall I add it to your cart?
 
 [Turn 5]
-Customer: Thank you!
+Customer: Can you gift-wrap it?
 
 Correct answer (English):
-   You're very welcome! I hope your friend enjoys the tea.
+   I don't have that information in the store catalog.
+
+   Would you like to know more about the tea itself?
+
+[Turn 6]
+Customer: OK, I'll take the sencha and the genmaicha. What's the total?
+
+Correct answer (English):
+   I've prepared a cart proposal for these items. Please check and approve it in the app.
+
+   Totals:
+   - Morning Sencha 100g x 1: 1,800 JPY
+   - Toasted Rice Genmaicha 200g x 1: 1,200 JPY
+   Subtotal: 3,000 JPY (tax, discounts and shipping not included)

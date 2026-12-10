@@ -1,28 +1,49 @@
 """
-Generate a multi-turn test conversation (customer question + correct answer)
-from a formatted catalog CSV, written as <dataset>_qa.txt in the Q&A format of the
-repository README's dataset hand-over (starts at [Turn 1], no header lines).
+Generate a multi-turn test conversation (customer question + correct answer) from a
+formatted catalog CSV, written as <dataset>_qa.txt in the Q&A format of the repository
+README's dataset hand-over (starts at [Turn 1], no header lines).
+
+The correct answers follow how the current Knovia Cart assistant replies (seen in real
+conversation.json exports, December 2026), so the evaluator compares like with like:
+
+  * short, warm sentences in plain English, usually ending with one follow-up question;
+  * products named in words (in English: a translated name or a short description); their
+    cards in the chat UI carry the details, so answers have no product codes, no bullet lists
+    and no spec sheets;
+  * a price, stock or size only when the customer asks for it (or a budget decides it),
+    written like the assistant does: "3,990 JPY";
+  * a cart or total request gets the assistant's "Totals:" block with a Subtotal;
+  * what the catalog doesn't say (delivery times, wrapping, discounts, ...): "I don't have
+    that information in the store catalog."
+
+Customers talk like real shoppers: no product codes, no long catalog titles with 【】 tags.
 
 Two generators:
-  * Gemini (used when GEMINI_API_KEY is set in .env; the free tier is enough): natural, varied
-    dialogue grounded in the catalog.
-  * Offline template generator (always available): picks a random shopper
-    scenario and a random mix of question types, so no two scripts share the
-    same question pattern.
+  * Gemini (used when GEMINI_API_KEY is set in .env; the free tier is enough).
+  * Offline templates (always available): a random shopper scenario and a random mix of
+    question types.
 
-Every script is checked afterwards: it must pass the runner's Q&A format rules,
-each product code mentioned must exist, and every "(CODE, ¥price)" must match the catalog.
+Every script is checked afterwards (validate): the runner's format rules, no product codes,
+every price is a real catalog price, a correct Totals block, and the
+assistant's style (no lists, short answers, no left-over draft text).
 """
 
 import csv
-import os
 import random
 import re
 import time
+import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 
 MIN_TURNS, MAX_TURNS = 15, 20
+#: The assistant's answers run about 15–70 words; a reference far longer than that is a
+#: spec sheet, not a reply (the Totals block is not counted).
+MAX_ANSWER_WORDS = 90
+
+NO_INFO = "I don't have that information in the store catalog."
+CART_INTRO = "I've prepared a cart proposal for these items. Please check and approve it in the app."
+CART_NOTE = "(tax, discounts and shipping not included)"
 
 
 # ------------------------------------------------------------------ catalog
@@ -37,6 +58,7 @@ class Product:
     description: str
     search_words: list
     facts: dict = field(default_factory=dict)   # "容量" -> "720ml" etc.
+    short: str = ""                             # how a shopper would say the name
 
     @property
     def in_stock(self):
@@ -54,9 +76,8 @@ class Product:
 
     def blurb(self, limit=90):
         """First sentence(s) of the scraped description, without the facts lines."""
-        body = self.description.split("\n")
         text = ""
-        for line in body:
+        for line in self.description.split("\n"):
             line = line.strip()
             if not line or ":" in line[:12] or line in ("在庫切れ", "Out of stock"):
                 continue
@@ -68,15 +89,45 @@ class Product:
         text = re.split(r"(?<=[。！!.?])", text)[0] if len(text) > limit else text
         return text[:limit].rstrip() + ("…" if len(text) > limit else "")
 
+    def english_blurb(self, limit=110):
+        """The blurb, only when it is English (the assistant answers in English)."""
+        b = self.blurb(limit)
+        return b if b and sum(c.isascii() for c in b) / len(b) > 0.9 else ""
+
     def set_contents(self):
         lines = self.description.split("\n")
         return [l.lstrip("・-• ").strip() for l in lines if l.startswith(("・", "- ", "• "))][:6]
 
     def size(self):
         for key in ("容量", "内容量", "Size", "サイズ", "Volume", "本数", "個数"):
-            if key in self.facts:
+            if key in self.facts and " / " not in self.facts[key]:
                 return self.facts[key]
         return ""
+
+
+def short_name(name, limit=40):
+    """The name as a shopper would say it: without 【…】 tags, a trailing (size) or a long
+    subtitle, cut at a word boundary when it is still long."""
+    s = unicodedata.normalize("NFKC", name).strip()
+    s = re.sub(r"<br\s*/?>", " ", s, flags=re.I)
+    s = re.sub(r"[【\[][^】\]]{0,40}[】\]]", " ", s)
+    s = re.sub(r"\s+", " ", s).strip(" -・")
+    if len(s) > limit:
+        # a long title that ends by quoting the product's name: …プロジェクト「樽ノ聲」
+        m = re.search(r"「([^」]{2,20})」([^「」]{0,8})$", s)
+        if m:
+            s = m.group(1) + m.group(2)
+    trimmed = re.sub(r"\s*\([^()]*\)\s*$", "", s)
+    if len(trimmed) >= 4:
+        s = trimmed
+    while len(s) > limit and (m := re.search(r"\s*(?:-[^-]{2,40}-?|\([^()]*\))\s*$", s)) and m.start() >= 4:
+        s = s[:m.start()]
+    if len(s) > limit:
+        cuts = [m.end() for m in re.finditer(r"[ ・!！。、]", s[:limit + 1]) if m.end() >= limit // 2]
+        s = s[:max(cuts)] if cuts else s[:limit]
+    s = re.sub(r"[「『(【][^」』)】]*$", "", s)                 # no half-open bracket at the end
+    s = re.sub(r"\s+(?:by|with|and|for|&|×)\s*$", "", s.strip(), flags=re.I)
+    return s.strip(" -・!！。、") or unicodedata.normalize("NFKC", name)
 
 
 def load_catalog(csv_path: Path):
@@ -96,39 +147,74 @@ def load_catalog(csv_path: Path):
             search_words=[w for w in (r.get("search_word") or "").split("|") if w],
             facts=facts,
         ))
+    # A short name must point at one product: where two would share one, try a longer form,
+    # then the full catalog name.
+    tiers = [lambda n: short_name(n), lambda n: short_name(n, limit=200),
+             lambda n: unicodedata.normalize("NFKC", n)]
+    left = list(products)
+    for tier in tiers:
+        counts = {}
+        for p in products:
+            key = _norm(p.short or tier(p.name))
+            counts[key] = counts.get(key, 0) + 1
+        for p in left:
+            if counts[_norm(tier(p.name))] == 1 or tier is tiers[-1]:
+                p.short = tier(p.name)
+        left = [p for p in left if not p.short]
     return products
 
 
-def yen(n):
-    return f"¥{n:,}"
+def distinct(products):
+    """Products a shopper can ask for by name: two products with the same name (the catalog
+    has some) can't be told apart in a conversation, so neither is used."""
+    counts = {}
+    for p in products:
+        counts[_norm(p.short)] = counts.get(_norm(p.short), 0) + 1
+    return [p for p in products if counts[_norm(p.short)] == 1]
 
 
-def ref(p: Product, with_size=True):
-    size = p.size() if with_size else ""
-    bits = [p.code, yen(p.price)] + ([size] if size and " / " not in size else [])
-    return f"{p.name} ({', '.join(bits)})"
+def jpy(n):
+    """Prices as the assistant writes them: 3,990 JPY."""
+    return f"{n:,} JPY"
+
+
+def names(ps):
+    """A, B and C"""
+    s = [p.short for p in ps]
+    return s[0] if len(s) == 1 else ", ".join(s[:-1]) + " and " + s[-1]
+
+
+def totals_block(items):
+    """The assistant's cart summary. items: [(product, quantity)]"""
+    lines = ["Totals:"] + [f"- {unicodedata.normalize('NFKC', p.name)} x {q}: {jpy(p.price * q)}"
+                           for p, q in items]
+    lines.append(f"Subtotal: {jpy(sum(p.price * q for p, q in items))} {CART_NOTE}")
+    return "\n".join(lines)
 
 
 # ------------------------------------------------------------------ offline generator
 
 class TemplateConversation:
-    """Builds a scenario turn by turn; each intent returns (question, answer) or None."""
+    """Builds a scenario turn by turn; each intent returns (question, answer) or None.
+
+    Answers follow the assistant's style: a sentence or two, then a follow-up question as its
+    own paragraph."""
 
     THEMES = [
-        ("a birthday gift for my father", "gift"),
-        ("a small get-together with friends this weekend", "party"),
-        ("a little treat for myself after a long month", "self"),
-        ("a thank-you present for a coworker", "gift"),
-        ("a few things to stock up on before the holidays", "holiday"),
-        ("a housewarming present", "gift"),
-        ("something new to try at home", "self"),
-        ("a year-end present for my team", "holiday"),
+        ("a birthday gift for my father", "your father"),
+        ("something for a small get-together with friends this weekend", "the get-together"),
+        ("a little treat for myself after a long month", "your treat"),
+        ("a thank-you present for a coworker", "your coworker"),
+        ("a few things to stock up on before the holidays", "the holidays"),
+        ("a housewarming present", "the housewarming"),
+        ("something new to try at home", "trying something new"),
+        ("a year-end present for my team", "your team"),
     ]
 
     def __init__(self, products, store_name, rng: random.Random):
         self.rng = rng
         self.store = store_name
-        self.all = [p for p in products if p.name]
+        self.all = [p for p in distinct(products) if p.name]
         self.stocked = [p for p in self.all if p.in_stock and p.price > 0]
         cats = {}
         for p in self.stocked:
@@ -137,133 +223,139 @@ class TemplateConversation:
         if not self.cats:
             raise ValueError("not enough in-stock products to build a conversation")
         self.focus = rng.choice(sorted(self.cats, key=lambda c: -len(self.cats[c]))[:6])
-        self.mentioned = []        # products shown to the customer, for the cart turn
-        self.used_codes = set()
-        self.theme, self.mood = rng.choice(self.THEMES)
+        self.mentioned = []        # products shown to the customer, for later turns
+        self.used = set()
+        self.theme, self.for_whom = rng.choice(self.THEMES)
 
     # -- helpers
-    def pick(self, pool, k=3, exclude_used=True):
-        pool = [p for p in pool if not (exclude_used and p.code in self.used_codes)] or pool
-        chosen = self.rng.sample(pool, min(k, len(pool)))
-        for p in chosen:
-            self.used_codes.add(p.code)
+    def pick(self, pool, k=3):
+        fresh = [p for p in pool if p.code not in self.used] or pool
+        chosen = self.rng.sample(fresh, min(k, len(fresh)))
+        self.used.update(p.code for p in chosen)
         return chosen
 
     def show(self, ps):
         self.mentioned += [p for p in ps if p.in_stock and p not in self.mentioned]
-        out = []
-        for p in ps:
-            line = f"   - {ref(p)}"
-            blurb = p.blurb()
-            if blurb:
-                line += f": {blurb}"
-            out.append(line)
-        return "\n".join(out)
+        return names(ps)
 
     def say(self, *options):
         return self.rng.choice(options)
+
+    @staticmethod
+    def reply(text, follow_up=None):
+        return text + (f"\n\n{follow_up}" if follow_up else "")
 
     # -- intents
     def greeting(self):
         q = self.say(f"Hello! I'm shopping for {self.theme}.",
                      f"Hi there, I need some help finding {self.theme}.",
                      f"Good evening. Can you help me with {self.theme}?")
-        a = self.say(f"Happy to help with {self.theme}! Do you already have a type of product in mind, or shall I show you some options?",
-                     f"Of course! For {self.theme}, is there a category you're leaning towards, or would you like a few suggestions?")
+        a = self.say(f"That sounds lovely, I'd be happy to help with {self.theme}! "
+                     "Do you have a type of product in mind, or shall I suggest a few?",
+                     f"Of course! For {self.theme}, is there a kind of product you're leaning towards, "
+                     "or would you like some suggestions?")
         return q, a
 
     def categories(self):
         top = sorted(self.cats, key=lambda c: -len(self.cats[c]))[:6]
         q = self.say("What kinds of things do you sell?", "Not sure yet. What categories do you have?",
                      "Could you give me an overview of your range first?")
-        lines = "\n".join(f"   - {c} ({len(self.cats[c])} items in stock)" for c in top)
-        return q, f"Here are our main categories right now:\n{lines}\n   Which one sounds interesting?"
+        listed = top[0] if len(top) == 1 else ", ".join(top[:-1]) + " and " + top[-1]
+        return q, self.reply(f"We have {listed} available.", "Which of these would you like to explore?")
 
     def browse_focus(self):
         ps = self.pick(self.cats[self.focus], 3)
         q = self.say(f"I think {self.focus} would be nice. What do you recommend?",
                      f"Let's look at {self.focus}. Any good picks?",
-                     f"Show me some {self.focus}, please.")
-        return q, f"Here are a few {self.focus} picks:\n{self.show(ps)}\n   Would you like something in a particular price range?"
+                     f"Could you show me some {self.focus}?")
+        return q, self.reply(f"{self.focus} would be a great choice for {self.for_whom}! "
+                             f"A few I'd recommend are {self.show(ps)}.",
+                             "Would you like to hear more about one of them, or shall I keep to a budget?")
 
     def budget(self):
         pool = sorted(self.cats[self.focus], key=lambda p: p.price)
         prices = [p.price for p in pool]
         limit = prices[len(prices) // 2] if len(prices) >= 4 else prices[-1]
-        limit = int(-(-limit // 1000) * 1000)      # round up to the next ¥1,000
+        limit = int(-(-limit // 1000) * 1000)      # round up to the next 1,000 JPY
         under = [p for p in pool if p.price <= limit]
         if not under:
             return None
-        ps = self.pick(under, 3)
-        q = self.say(f"Those are more than I wanted to spend. Anything under {yen(limit)}?",
-                     f"My budget is about {yen(limit)}. What fits?",
-                     f"Is there anything cheaper, say {yen(limit)} or less?")
-        return q, f"Sure! These {self.focus} items are {yen(limit)} or less:\n{self.show(ps)}"
+        ps = self.pick(under, 2)
+        q = self.say(f"Those are more than I wanted to spend. Anything under {limit:,} yen?",
+                     f"My budget is about {limit:,} yen. What fits?",
+                     f"Is there anything cheaper, say {limit:,} yen or less?")
+        return q, self.reply(f"Yes, within {jpy(limit)} I'd suggest {self.show(ps)}.",
+                             "Would you like to take a closer look at either of them?")
 
     def premium(self):
         p = max(self.cats[self.focus], key=lambda p: p.price)
-        self.used_codes.add(p.code)
-        q = self.say(f"What's the most premium {self.focus} you have?",
+        self.used.add(p.code)
+        self.mentioned.append(p)
+        q = self.say(f"What's the most special {self.focus} you have?",
                      "And if money were no object, which one would you pick?")
-        return q, f"Our top-priced {self.focus} is {ref(p)}.\n   {p.blurb(160)}\n   It's {'in stock' if p.in_stock else 'currently out of stock'}."
+        return q, self.reply(f"Our most premium {self.focus} is {p.short}, a lovely choice for a special occasion.",
+                             "Would you like to hear more about it?")
 
     def detail(self):
-        cands = [p for p in self.mentioned if p.blurb()] or self.stocked
-        p = self.rng.choice(cands)
+        p = self.rng.choice(self.mentioned or self.stocked)
         size = p.size()
-        q = self.say(f"Can you tell me more about {p.name}?", f"What's {p.name} like?",
-                     f"I'm curious about {p.name}. Details please?")
-        a = f"{p.name} ({p.code}) is {yen(p.price)}" + (f" for {size}" if size and ' / ' not in size else "") + ".\n"
-        a += f"   Product note: {p.blurb(180)}\n"
-        extra = [f"{k}: {v}" for k, v in p.facts.items()
-                 if k not in ("ブランド", "Brand", "価格帯", "Price range") and len(v) <= 60][:2]
-        if extra:
-            a += f"   Details: {'; '.join(extra)}\n"
-        a += f"   It's {'in stock' if p.in_stock else 'currently out of stock'}."
-        return q, a
+        q = self.say(f"Can you tell me more about {p.short}?", f"What's {p.short} like?",
+                     f"I'm curious about {p.short}. What is it exactly?")
+        about = p.english_blurb()
+        a = f"{p.short} is one of our {p.category} items" + (f" ({size})" if size else "") + "."
+        if about:
+            a += f" {about}"
+        a += " It's in stock right now." if p.in_stock else " It's currently out of stock."
+        return q, self.reply(a, "Would you like to add it to your cart?" if p.in_stock
+                             else "Shall I suggest something similar that's available?")
 
     def out_of_stock(self):
         oos = [p for p in self.all if not p.in_stock and p.category in self.cats]
         if not oos:
             return None
         p = self.rng.choice(oos)
-        alts = [x for x in self.cats[p.category] if x.code not in self.used_codes] or self.cats[p.category]
+        alts = [x for x in self.cats[p.category] if x.code not in self.used] or self.cats[p.category]
         alt = min(alts, key=lambda x: abs(x.price - p.price))
-        self.used_codes.update({p.code, alt.code})
+        self.used.update({p.code, alt.code})
         self.mentioned.append(alt)
-        q = self.say(f"Is {p.name} available? Someone recommended it.",
-                     f"Do you still have {p.name}?", f"Can I order {p.name} today?")
-        return q, (f"Sorry, {p.name} ({p.code}, {yen(p.price)}) is currently out of stock. "
-                   f"A similar {p.category} that's available is {ref(alt)}: {alt.blurb()}")
+        q = self.say(f"Is {p.short} available? Someone recommended it.",
+                     f"Do you still have {p.short}?", f"Can I order {p.short} today?")
+        return q, self.reply(f"{p.short} is in our catalog, but it's currently out of stock. "
+                             f"A similar {p.category} that's available is {alt.short}.",
+                             "Would you like to take a look at that one instead?")
 
     def in_stock_check(self):
         if not self.mentioned:
             return None
         p = self.rng.choice(self.mentioned)
-        q = self.say(f"Is {p.name} in stock right now?", f"Just checking, can I still buy {p.name}?")
-        return q, f"Yes, {p.name} ({p.code}) is in stock at {yen(p.price)}."
+        q = self.say(f"Is {p.short} in stock right now?", f"Just checking, can I still buy {p.short}?")
+        return q, self.reply(f"Yes, {p.short} is currently in stock and available to order.",
+                             "Would you like to add it to your cart?")
+
+    def price_check(self):
+        p = self.rng.choice(self.mentioned or self.stocked)
+        q = self.say(f"How much is {p.short}?", f"What does {p.short} cost?",
+                     f"Sorry, what was the price of {p.short} again?")
+        stock = "and it's in stock" if p.in_stock else "but it's currently out of stock"
+        return q, self.reply(f"{p.short} is {jpy(p.price)}, {stock}.",
+                             "Shall I add it to your cart?" if p.in_stock else None)
 
     def compare(self):
         pool = self.cats[self.focus]
         if len(pool) < 2:
             return None
         a, b = self.rng.sample(pool, 2)
-        self.used_codes.update({a.code, b.code})
+        self.used.update({a.code, b.code})
         self.mentioned += [x for x in (a, b) if x not in self.mentioned]
-        cheaper, dearer = sorted((a, b), key=lambda p: p.price)
-        q = self.say(f"How does {a.name} compare with {b.name}?",
-                     f"I'm torn between {a.name} and {b.name}. What's the difference?")
-        ans = (f"Here's a quick comparison:\n   - {ref(a)}: {a.blurb()}\n   - {ref(b)}: {b.blurb()}\n")
-        diff = dearer.price - cheaper.price
-        ans += (f"   {cheaper.name} is {yen(diff)} cheaper." if diff else "   They're the same price.")
-        return q, ans
-
-    def code_lookup(self):
-        p = self.rng.choice([p for p in self.stocked if p.code not in self.used_codes] or self.stocked)
-        self.used_codes.add(p.code)
-        q = self.say(f"I wrote down a product code, {p.code}. What is that?",
-                     f"What item is {p.code}?")
-        return q, f"{p.code} is {p.name}, a {p.category} item at {yen(p.price)}. {p.blurb()}"
+        q = self.say(f"How does {a.short} compare with {b.short}?",
+                     f"I'm torn between {a.short} and {b.short}. What's the difference?")
+        if a.price == b.price:
+            ans = f"{a.short} and {b.short} are the same price, so it comes down to taste."
+        else:
+            cheaper, dearer = sorted((a, b), key=lambda p: p.price)
+            ans = (f"Both are {self.focus} items: {cheaper.short} is the more affordable choice, "
+                   f"while {dearer.short} is the more premium one.")
+        return q, self.reply(ans, "Which sounds closer to what you have in mind?")
 
     def bundle(self):
         sets = [p for p in self.stocked if p.set_contents() and
@@ -271,67 +363,71 @@ class TemplateConversation:
         if not sets:
             return None
         p = self.rng.choice(sets)
-        self.used_codes.add(p.code)
+        self.used.add(p.code)
         self.mentioned.append(p)
         q = self.say("Do you have any sets so I can try a few things at once?",
                      "Is there a bundle or assortment I could get instead?")
-        items = "\n".join(f"   - {c}" for c in p.set_contents())
-        ans = f"Yes! {p.name} ({p.code}) is {yen(p.price)} and includes:\n{items}"
-        if p.sale_regular_price:
-            ans += f"\n   It's on sale (regular price {yen(p.sale_regular_price)})."
-        return q, ans
+        return q, self.reply(f"Yes, {p.short} is a set with several items in one, a nice way to try a few at once.",
+                             "Would you like to hear what's included?")
 
     def gift_wrap(self):
         if not self.mentioned:
             return None
         p = self.rng.choice(self.mentioned)
-        q = self.say(f"Can {p.name} be gift-wrapped?", f"If I buy {p.name} as a present, can you wrap it?")
+        q = self.say(f"Can {p.short} be gift-wrapped?", f"If I buy {p.short} as a present, can you wrap it?")
         if p.giftable:
-            return q, f"Yes, {p.name} ({p.code}) can be gift-wrapped."
-        return q, (f"{p.name} ({p.code}) isn't listed as gift-wrappable in our catalog, "
-                   f"so I'd recommend checking with the store before ordering it as a wrapped gift.")
+            return q, self.reply(f"Yes, {p.short} can be gift-wrapped, so it works nicely as a present.",
+                                 "Would you like to add it to your cart?")
+        return q, self.reply(NO_INFO, f"Would you like to know more about {p.short} itself?")
+
+    def no_info(self):
+        q = self.say("How long does delivery usually take?", "Do you offer free shipping?",
+                     "Can I pay when the order arrives?", "Do you have a physical store I could visit?")
+        return q, self.reply(NO_INFO, "Is there anything about the products I can help you with?")
 
     def on_sale(self):
         sale = [p for p in self.stocked if p.sale_regular_price and p.sale_regular_price > p.price]
         if not sale:
             return None
-        ps = self.pick(sale, 3)
+        ps = self.pick(sale, 2)
         q = self.say("Are there any deals at the moment?", "Anything on sale right now?")
-        lines = "\n".join(f"   - {p.name} ({p.code}): from {yen(p.price)} (regular price {yen(p.sale_regular_price)})" for p in ps)
-        self.mentioned += [p for p in ps if p not in self.mentioned]
-        return q, f"Yes, these are on sale:\n{lines}"
+        return q, self.reply(f"Yes, {self.show(ps)} {'is' if len(ps) == 1 else 'are'} on sale right now.",
+                             "Would you like to take a closer look?")
 
     def keyword(self):
         counts = {}
         for p in self.stocked:
             for w in p.search_words[2:]:
-                if 2 <= len(w) <= 12 and not re.fullmatch(r"[\d.]+\s*(ml|g|kg|本|点|個|cm)?", w, re.I):
+                if w.isascii() and 3 <= len(w) <= 20 and not re.fullmatch(r"[\d.]+\s*(ml|g|kg|本|点|個|cm)?", w, re.I):
                     counts.setdefault(w, []).append(p)
         words = [w for w, ps in counts.items() if 2 <= len(ps) <= 15]
         if not words:
             return None
         w = self.rng.choice(words)
-        ps = self.pick(counts[w], 3)
-        q = self.say(f"Do you have anything related to \"{w}\"?", f"Can you search for \"{w}\" for me?")
-        return q, f"Here's what matches \"{w}\":\n{self.show(ps)}"
+        ps = self.pick(counts[w], 2)
+        q = self.say(f"I'm looking for something {w}. Do you have anything like that?",
+                     f"Do you have anything with {w}?")
+        return q, self.reply(f"Yes, {self.show(ps)} would fit that nicely.",
+                             "Would you like to hear more about either of them?")
 
     def variants(self):
-        multi = [p for p in self.stocked if any(" / " in v and any(len(x) <= 30 for x in v.split(" / "))
-                                                 for k, v in p.facts.items() if k not in ("価格帯",))
-                 and p.category in self.cats]
+        def options(p):
+            for k, v in p.facts.items():
+                vals = [x for x in v.split(" / ") if len(x) <= 30]
+                if k not in ("価格帯", "Price range") and " / " in v and len(vals) >= 2:
+                    return k.lstrip("■"), vals
+            return None
+        multi = [p for p in self.stocked if options(p)]
         if not multi:
             return None
         p = self.rng.choice(multi)
-        k, v = next((k, v) for k, v in p.facts.items() if " / " in v and k not in ("価格帯",)
-                    and any(len(x) <= 30 for x in v.split(" / ")))
-        self.used_codes.add(p.code)
-        q = self.say(f"Does {p.name} come in different options?", f"What {k.lstrip('■')} choices are there for {p.name}?")
-        vals = [x for x in v.split(" / ") if len(x) <= 30]
-        shown = ", ".join(vals[:8]) + (f", and {len(vals) - 8} more" if len(vals) > 8 else "")
-        ans = f"{p.name} ({p.code}) comes in these {k.lstrip('■')} options: {shown}."
-        if "価格帯" in p.facts or "Price range" in p.facts:
-            ans += f"\n   Prices range {p.facts.get('価格帯') or p.facts.get('Price range')}, starting at {yen(p.price)}."
-        return q, ans
+        k, vals = options(p)
+        self.used.add(p.code)
+        self.mentioned.append(p)
+        q = self.say(f"Does {p.short} come in different options?", f"What choices are there for {p.short}?")
+        shown = ", ".join(vals[:5]) + (" and more" if len(vals) > 5 else "")
+        return q, self.reply(f"Yes, {p.short} comes in several options, including {shown}.",
+                             "Which one would you like?")
 
     def price_range(self):
         other = [c for c in self.cats if c != self.focus]
@@ -339,50 +435,53 @@ class TemplateConversation:
             return None
         c = self.rng.choice(other)
         ps = self.cats[c]
-        lo, hi = min(ps, key=lambda p: p.price), max(ps, key=lambda p: p.price)
+        lo, hi = min(p.price for p in ps), max(p.price for p in ps)
+        if lo == hi:
+            return None
         q = self.say(f"Roughly how much is {c} in your store?", f"What's the price range for {c}?")
-        return q, (f"Our in-stock {c} items range from {yen(lo.price)} ({lo.name}, {lo.code}) "
-                   f"to {yen(hi.price)} ({hi.name}, {hi.code}).")
+        return q, self.reply(f"Our {c} generally ranges from about {jpy(lo)} to {jpy(hi)}.",
+                             "Would you like me to suggest a few?")
 
     def second_person(self):
         other = [c for c in self.cats if c != self.focus]
         if not other:
             return None
         c = self.rng.choice(other)
-        ps = self.pick(self.cats[c], 3)
+        ps = self.pick(self.cats[c], 2)
         q = self.say(f"My partner isn't into {self.focus}. They like {c}. Ideas?",
                      f"I also need something from {c} for a friend.",
                      f"Could you suggest a couple of {c} options as well?")
-        return q, f"Of course! Here are some {c} options:\n{self.show(ps)}"
+        return q, self.reply(f"Of course! For someone who likes {c}, {self.show(ps)} would be lovely choices.",
+                             "Would you like to hear more about one of them?")
 
     def cheapest(self):
         p = min(self.stocked, key=lambda p: p.price)
-        self.used_codes.add(p.code)
-        q = self.say("What's the cheapest thing you have in stock?", "Do you have a small add-on item, something inexpensive?")
-        return q, f"Our lowest-priced in-stock item is {ref(p)}. {p.blurb()}"
+        self.used.add(p.code)
+        self.mentioned.append(p)
+        q = self.say("What's the cheapest thing you have in stock?",
+                     "Do you have a small add-on item, something inexpensive?")
+        return q, self.reply(f"Our most affordable item in stock is {p.short} at {jpy(p.price)}.",
+                             "Would you like to add it to your order?")
 
     def cart_total(self):
-        pool = list(dict.fromkeys(self.mentioned))
+        pool = [p for p in dict.fromkeys(self.mentioned) if p.in_stock]
         if len(pool) < 2:
             return None
         picks = self.rng.sample(pool, min(3, len(pool)))
-        total = sum(p.price for p in picks)
-        names = ", ".join(p.name for p in picks)
-        q = self.say(f"OK, I'll take {names}. What's my total?",
-                     f"Please add {names} to my cart. How much is that altogether?")
-        lines = "\n".join(f"   - {p.name} ({p.code}): {yen(p.price)}" for p in picks)
-        return q, f"Here's your selection:\n{lines}\n   Total: {yen(total)} (shipping not included). All items are in stock."
+        q = self.say(f"OK, I'll take {names(picks)}. What's my total?",
+                     f"Please add {names(picks)} to my cart. How much is that altogether?")
+        return q, f"{CART_INTRO}\n\n{totals_block([(p, 1) for p in picks])}"
 
     def closing(self):
         q = self.say("Perfect, thanks a lot!", "Great, that's everything. Thank you!", "Thanks for your help!")
-        a = self.say("You're very welcome! Enjoy your purchase.",
-                     f"My pleasure! I hope it's perfect for {self.theme}.")
+        a = self.say("You're very welcome! I hope you enjoy everything.",
+                     f"My pleasure! I hope it's perfect for {self.for_whom}.")
         return q, a
 
     MIDDLE = ["categories", "budget", "premium", "detail", "out_of_stock", "in_stock_check",
-              "compare", "code_lookup", "bundle", "gift_wrap", "on_sale", "keyword",
+              "compare", "price_check", "bundle", "gift_wrap", "on_sale", "keyword", "no_info",
               "variants", "price_range", "second_person", "cheapest", "detail", "second_person",
-              "keyword", "compare"]
+              "compare"]
 
     def build(self, n_turns):
         turns = [self.greeting(), self.browse_focus()]
@@ -405,7 +504,7 @@ def render(turns):
     out = []
     for i, (q, a) in enumerate(turns, 1):
         out += [f"[Turn {i}]", f"Customer: {q}", "", "Correct answer (English):"]
-        out += [l if l.startswith("   ") else f"   {l}" for l in a.split("\n")]
+        out += [f"   {l}" if l.strip() else "" for l in a.split("\n")]
         out.append("")
     return "\n".join(out)
 
@@ -432,26 +531,52 @@ def gemini_available(api_key):
         return False
 
 
+STYLE_GUIDE = f"""How the customer talks:
+- Like a real shopper: says what they want, who it's for, their budget, and refers to products by a short form of the name or by what they are ("the sherry cask whisky", "the cheaper one", "the second set").
+- Never uses product codes or IDs, and never pastes long catalog titles with 【…】 tags or sizes in brackets.
+
+How the assistant answers (copy this closely; it is how the real assistant replies):
+- One to three short, warm sentences in plain English, then usually one short follow-up question as its own paragraph (a blank line before it). About 15–60 words.
+- No bullet lists, no markdown, no headings, no product codes. The chat UI shows a product card for each product it mentions, so the text names products and says in a few words why they fit; it does not list specs.
+- Inside English sentences, refer to a product the way the assistant does: by an English rendering of its name or a short English description ("the Adult Honey Potato Latte", "the Kumamoto horse sashimi tasting set", "the rum cask edition"); a name that is already in English stays as it is. Never paste a Japanese catalog title into an English sentence. The exact catalog name appears only in Totals lines.
+- Give a price, stock status or size only when the customer asks for it or a budget decides the answer. Write prices like "3,990 JPY".
+- Out of stock: "<name> is in our catalog, but it's currently out of stock." then suggest an in-stock alternative.
+- Delivery times, shipping costs, payment, gift wrapping, discounts, warranty, shelf life or store policies that the product's description does not mention: "{NO_INFO}" then offer related help. Never invent such details.
+- When the customer asks to add products to the cart or for a total, answer exactly like this (each line in the block on its own line, exact catalog names, quantity, price × quantity):
+  {CART_INTRO}
+
+  Totals:
+  - <exact catalog name> x 1: 3,990 JPY
+  - <exact catalog name> x 2: 5,940 JPY
+  Subtotal: 9,930 JPY {CART_NOTE}
+- Greetings and small talk: no products; ask what they are looking for. Thanks at the end: a short, warm goodbye."""
+
+
 def build_prompt(products, store, example_text, n):
     catalog_lines = []
-    for p in products:
+    for p in distinct(products):
         facts = "; ".join(f"{k}: {v}" for k, v in p.facts.items())[:160]
         catalog_lines.append("\t".join([
-            p.code, p.name, p.category, str(p.price), "in stock" if p.in_stock else "OUT OF STOCK",
-            "giftable" if p.giftable else "", facts, p.blurb(220).replace("\t", " ")]))
-    catalog = "code\tname\tcategory\tprice_jpy\tstock\tgift\tfacts\tdescription\n" + "\n".join(catalog_lines)
+            unicodedata.normalize("NFKC", p.name), p.short, p.category, str(p.price),
+            "in stock" if p.in_stock else "OUT OF STOCK", "giftable" if p.giftable else "",
+            facts, p.blurb(220).replace("\t", " ")]))
+    catalog = ("name\tshort_name\tcategory\tprice_jpy\tstock\tgift\tfacts\tdescription\n"
+               + "\n".join(catalog_lines))
 
     system = (
-        "You write test scripts for an e-commerce shopping chatbot. Each script is a realistic "
-        "multi-turn conversation between a customer and the store assistant, with the exact "
-        "answer the assistant should give. Answers must be grounded only in the catalog provided: "
-        "every product mentioned must exist, and its code, price, size and stock status must "
-        "match the catalog exactly. Keep product names in their original language and write "
-        "everything else in English."
+        "You write test scripts for the Knovia Cart shopping assistant. Each script is a realistic "
+        "multi-turn conversation between a customer and the assistant, with the answer the assistant "
+        "should give, written the way the assistant really replies. The answers are compared with the "
+        "assistant's real replies, so they must match its style and contain only facts from the catalog: "
+        "every product mentioned must exist, and its price and stock status must match the catalog."
     )
     user = f"""<catalog store="{store}">
 {catalog}
 </catalog>
+
+<style>
+{STYLE_GUIDE}
+</style>
 
 <format_example>
 {example_text}
@@ -459,9 +584,9 @@ def build_prompt(products, store, example_text, n):
 
 Write a new test conversation for the {store} catalog with exactly {n} turns.
 
-Copy the layout of the format example exactly: the output starts with "[Turn 1]" with nothing before it, turns are numbered from 1 with no gaps, and each turn has exactly one single-line "Customer:" line, then a "Correct answer (English):" line, then the answer indented by 3 spaces. The format example's shop and products are invented: use only products from the catalog above.
+Copy the layout of the format example exactly: the output starts with "[Turn 1]" with nothing before it, turns are numbered from 1 with no gaps, and each turn has exactly one single-line "Customer:" line, then a "Correct answer (English):" line, then the answer indented by 3 spaces (blank lines between its paragraphs are fine). The format example's shop and products are invented: use only products from the catalog above.
 
-Do not reuse the example's scenario or its sequence of questions. Invent a different shopper and occasion that suits this store, and vary the kinds of question: for example product details, budget limits, comparisons, out-of-stock items with an alternative, product-code lookups, options or sizes, gifting, sale items, follow-ups that refer back to earlier turns, a change of mind, and a final order with a correct total. Include at least one out-of-stock product if the catalog has any. Whenever an answer names a product, give its code and price in the form "Name (CODE, ¥price)". Work out any total carefully.
+Do not reuse the example's scenario or its questions. Invent a different shopper and occasion that suits this store, and vary the kinds of question: recommendations for a person or occasion, a budget, details about one product, comparing two products, an out-of-stock product with an alternative, a stock check, options or sizes, a price question, something the catalog can't answer, follow-ups that refer back to earlier turns ("the second one"), a change of mind, and a cart with its total near the end. Include at least one out-of-stock product if the catalog has any. Work out every total carefully.
 
 Output only the conversation text, with no markdown code fences."""
     return system, user
@@ -526,6 +651,10 @@ def generate_with_gemini(products, store, example_text, api_key, model, log=prin
 
 _TURN_RE = re.compile(r"^\[Turn (\d+)\]\s*$")
 _ANSWER_RE = re.compile(r"^Correct answer(?: \([^)]*\))?:\s*$")
+_CODE_RE = re.compile(r"\b[A-Z]{2}\d{4}\b")
+_PRICE_RE = re.compile(r"¥\s?(\d[\d,]*)|(\d[\d,]*)\s*(?:JPY|円|yen)\b", re.I)
+_TOTAL_LINE_RE = re.compile(r"^-\s*(.+?)\s+x\s*(\d+)\s*:\s*([\d,]+)\s*JPY\s*$")
+_SUBTOTAL_RE = re.compile(r"^Subtotal:\s*([\d,]+)\s*JPY\b")
 
 
 def format_errors(text):
@@ -569,31 +698,95 @@ def format_errors(text):
     return errors
 
 
-def validate(text, products):
-    by_code = {p.code: p for p in products}
-    issues = format_errors(text)
-    codes = set(re.findall(r"\b([A-Z]{2}\d{4})\b", text))
-    for c in sorted(codes - set(by_code)):
-        issues.append(f"unknown product code {c}")
-    for code, price in re.findall(r"\b([A-Z]{2}\d{4}), ¥([\d,]+)", text):
-        p = by_code.get(code)
-        if p and int(price.replace(",", "")) != p.price:
-            issues.append(f"{code}: script says ¥{price}, catalog says ¥{p.price:,}")
-    # "Name (CODE": the name just before the code must be that product's name. This also
-    # catches a model correcting itself mid-answer, e.g. "猫賀吉運 (KR0135 is not this...".
-    for m in re.finditer(r"\(([A-Z]{2}\d{4})\b", text):
-        p = by_code.get(m.group(1))
-        if not p:
+def split_turns(text):
+    """[(number, customer, answer)] with the answer's indent removed."""
+    turns = []
+    for block in re.split(r"^(?=\[Turn \d+\]\s*$)", text.replace("\r\n", "\n"), flags=re.M):
+        m = re.match(r"\[Turn (\d+)\]\s*\n", block)
+        if not m:
             continue
-        line_start = text.rfind("\n", 0, m.start()) + 1
-        before = _norm(text[max(line_start, m.start() - 250):m.start()])
-        if _norm(p.name)[:8] not in before:
-            issues.append(f"{p.code} is next to the wrong product name (catalog name: {p.name[:40]})")
-    for line in text.split("\n"):
-        if line.startswith("Customer:"):
-            continue            # customers may say "wait," etc.
-        if any(re.search(p, line, re.I) for p in LEAK_PHRASES):
-            issues.append(f"draft or self-correction text left in an answer: {line.strip()[:80]!r}")
+        customer = re.search(r"^Customer:(.*)$", block, re.M)
+        answer = re.split(r"^Correct answer(?: \([^)]*\))?:\s*$", block, maxsplit=1, flags=re.M)
+        lines = answer[1].split("\n") if len(answer) == 2 else []
+        indent = min((len(l) - len(l.lstrip(" ")) for l in lines if l.strip()), default=0)
+        turns.append((int(m.group(1)), customer.group(1).strip() if customer else "",
+                      "\n".join(l[indent:] for l in lines).strip()))
+    return turns
+
+
+def _amount(s):
+    return int(s.replace(",", ""))
+
+
+def _find_products(name, products):
+    n = _norm(name)
+    return [p for p in products if _norm(p.name) == n] or [p for p in products if _norm(p.short) == n]
+
+
+def _check_totals(n, answer, products):
+    """Checks a Totals block; returns (issues, amounts in it, answer without the block)."""
+    issues, amounts, rest, in_block, items = [], set(), [], False, []
+    for line in answer.split("\n"):
+        s = line.strip()
+        if s == "Totals:":
+            in_block = True
+            continue
+        if in_block and (m := _TOTAL_LINE_RE.match(s)):
+            name, qty, amount = m.group(1), int(m.group(2)), _amount(m.group(3))
+            found = _find_products(name, products)
+            if not found:
+                issues.append(f"turn {n}: Totals line names no catalog product: {name[:50]!r} (use the exact catalog name)")
+            elif all(p.price * qty != amount for p in found):
+                issues.append(f"turn {n}: Totals says {name[:30]} x {qty} is {amount:,} JPY; catalog price × quantity is {found[0].price * qty:,} JPY")
+            items.append(amount)
+            amounts.add(amount)
+            continue
+        if in_block and (m := _SUBTOTAL_RE.match(s)):
+            total = _amount(m.group(1))
+            amounts.add(total)
+            if total != sum(items):
+                issues.append(f"turn {n}: Subtotal is {total:,} JPY, but the lines add up to {sum(items):,} JPY")
+            in_block = False
+            continue
+        if in_block and s:
+            issues.append(f"turn {n}: unexpected line in the Totals block: {s[:60]!r}")
+            in_block = False
+        rest.append(line)
+    if in_block or (items and not any(_SUBTOTAL_RE.match(l.strip()) for l in answer.split("\n"))):
+        issues.append(f"turn {n}: the Totals block has no 'Subtotal: N JPY {CART_NOTE}' line")
+    return issues, amounts, "\n".join(rest)
+
+
+def validate(text, products):
+    issues = format_errors(text)
+    codes = {p.code for p in products}
+    prices = {p.price for p in products}
+    # Answers name products in English ("the strawberry beer set"), so a price can't always be
+    # tied to a product: it must at least be a real catalog price (or a difference, or a total).
+    differences = {abs(a - b) for a in prices for b in prices}
+    for n, customer, answer in split_turns(text):
+        whole = customer + "\n" + answer
+        for c in sorted(set(_CODE_RE.findall(whole)) & codes):
+            issues.append(f"turn {n}: product code {c}: customers don't use codes and the assistant never shows them")
+        totals_issues, totals_amounts, body = _check_totals(n, answer, products)
+        issues += totals_issues
+
+        allowed = prices | differences | totals_amounts
+        allowed |= {_amount(a or b) for a, b in _PRICE_RE.findall(customer)}
+        for a, b in _PRICE_RE.findall(body):
+            amount = _amount(a or b)
+            if amount not in allowed:
+                issues.append(f"turn {n}: {amount:,} JPY is not the price of any product in the catalog")
+
+        if any(re.match(r"^\s*(?:[-•*]|\d+\.)\s", l) for l in body.split("\n")):
+            issues.append(f"turn {n}: list in the answer: the assistant answers in sentences (lists only in a Totals block)")
+        if "**" in body or re.search(r"^#+\s", body, re.M):
+            issues.append(f"turn {n}: markdown in the answer: the assistant writes plain text")
+        words = len(body.split())
+        if words > MAX_ANSWER_WORDS:
+            issues.append(f"turn {n}: answer is {words} words: keep it short like the assistant (about 15–60)")
+        if any(re.search(p, l, re.I) for l in answer.split("\n") for p in LEAK_PHRASES):
+            issues.append(f"turn {n}: draft or self-correction text left in the answer")
     turns = len(re.findall(r"^\[Turn \d+\]", text, re.M))
     if not MIN_TURNS <= turns <= MAX_TURNS:
         issues.append(f"{turns} turns (expected {MIN_TURNS}-{MAX_TURNS})")
@@ -606,7 +799,7 @@ LEAK_PHRASES = [r"\blet'?s use\b", r"\bis not this\b", r"\bwait,", r"\bactually,
 
 
 def _norm(s):
-    return re.sub(r"[\s　]+", "", s).lower()
+    return re.sub(r"[\s　]+", "", unicodedata.normalize("NFKC", s)).lower()
 
 
 def is_minor(issue):

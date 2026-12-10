@@ -74,16 +74,36 @@ formatter reproduced the team's hand-made upload file exactly for 196 of 200 row
   shows it the layout. One request is made per store, plus one more if the draft needs fixing.
 - **Offline** (when there's no key): picks a random shopper scenario, then a random mix of
   question types. The types are browse, budget, premium, details, an out-of-stock item with an
-  alternative, compare, product-code lookup, sets, gift wrapping, sale items, keyword search,
-  options, price range, a second person's taste, and cart total.
+  alternative, compare, a price or stock check, sets, gift wrapping, a question the catalog
+  can't answer, sale items, keyword search, options, price range, a second person's taste, and
+  cart total.
+
+The correct answers are written the way the current Knovia Cart assistant replies, so the
+evaluator compares like with like:
+
+- customers ask like real shoppers, by a short product name or a description, never by product
+  code;
+- answers are one to three short, warm sentences, usually followed by one question; they name
+  products in English (a translated name or a short description, as the assistant does) and
+  show no codes or lists (the chat UI shows a product card for each product);
+- a price, stock status or size appears only when the customer asks for it, written `3,990 JPY`;
+- a cart or total request gets the assistant's block: `Totals:`, one `- <name> x 1: 2,970 JPY`
+  line per product, and `Subtotal: … JPY (tax, discounts and shipping not included)`;
+- delivery, wrapping and other things the catalog doesn't say get
+  "I don't have that information in the store catalog."
 
 Every file is checked before it's saved:
 
 - it follows the runner's Q&A rules: it starts at `[Turn 1]`, turns are numbered with no gaps,
   and each turn has one `Customer:` line and an answer;
-- every product code exists, and every `(CODE, ¥price)` matches the catalog;
-- each `(CODE` sits next to that product's own name;
-- no answer contains left-over draft text such as "let's use" or "wait,".
+- no product codes anywhere;
+- every price in an answer is a real catalog price (or a difference between two, or a total);
+- every `Totals:` line is the catalog price × quantity, and the `Subtotal` adds up;
+- answers have no lists or markdown, stay short (at most 90 words outside a `Totals:` block),
+  and contain no left-over draft text such as "let's use" or "wait,".
+
+An existing `<dataset>_qa.txt` that fails these checks (for example an older file with product
+codes) is kept as `<dataset>_qa.<time>.bak.txt`, and a new one is written.
 
 If a Gemini draft fails a check, Gemini gets one chance to fix it. If it still fails, or the
 key or model is rejected, the app uses the offline generator, and the log says why.
