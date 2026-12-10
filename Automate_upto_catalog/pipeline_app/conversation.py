@@ -1,6 +1,6 @@
 """
 Generate a multi-turn test conversation (customer question + correct answer)
-from a formatted catalog CSV, written as <dataset>_qa.txt in the Q&A format of the
+from a formatted catalog CSV, written as KNOVIA_CART_<dataset>_qa.txt in the Q&A format of the
 repository README's dataset hand-over (starts at [Turn 1], no header lines).
 
 Two generators:

@@ -11,8 +11,8 @@ Usage:
     python scrape_shopify.py --input-json saved.json   # offline: parse a saved products.json
 
 Output (in ./data/<store>/):
-    products.csv   one row per product  (main file for the chatbot)
-    variants.csv   one row per variant  (size / volume / color level detail)
+    KNOVIA_CART_products.csv   one row per product  (main file for the chatbot)
+    KNOVIA_CART_variants.csv   one row per variant  (size / volume / color level detail)
 """
 
 import argparse
@@ -32,6 +32,8 @@ USER_AGENT = "KnoviaCartResearchBot/0.1 (internal testing; contact: you@example.
 PAGE_SIZE = 250          # Shopify max per page
 DELAY_SECONDS = 2.0      # be polite between requests
 TIMEOUT = 20
+#: Every file the pipeline saves starts with this.
+FILE_PREFIX = "KNOVIA_CART_"
 
 
 # ---------------------------------------------------------------- helpers
@@ -248,8 +250,8 @@ def main():
     product_rows, variant_rows = flatten(products, store)
 
     out_dir = Path(args.out) / store.replace(".", "_")
-    write_csv(out_dir / "products.csv", product_rows)
-    write_csv(out_dir / "variants.csv", variant_rows)
+    write_csv(out_dir / f"{FILE_PREFIX}products.csv", product_rows)
+    write_csv(out_dir / f"{FILE_PREFIX}variants.csv", variant_rows)
 
     available = sum(1 for r in product_rows if r["available"])
     with_desc = sum(1 for r in product_rows if r["description"])
