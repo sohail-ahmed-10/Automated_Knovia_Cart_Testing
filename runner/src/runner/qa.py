@@ -85,7 +85,7 @@ def parse_qa(text: str, source: str = "qa.txt") -> list[Turn]:
 
 def read_qa(path: Path) -> list[Turn]:
     if not path.is_file():
-        raise FileNotFoundError(f"Q&A file not found: {path} (expected <dataset>_qa.txt)")
+        raise FileNotFoundError(f"Q&A file not found: {path} (expected KNOVIA_CART_<dataset>_qa.txt)")
     return parse_qa(path.read_text(encoding="utf-8"), source=path.name)
 
 

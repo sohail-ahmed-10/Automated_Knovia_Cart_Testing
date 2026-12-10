@@ -20,7 +20,7 @@ SCORES = {"pass": 0.75, "partial": 0.55, "fail": 0.3}
 def settings(tmp_path):
     shop = tmp_path / "datasets" / "demo-shop"
     shop.mkdir(parents=True)
-    shutil.copy(FIXTURE, shop / "demo-shop_qa.txt")
+    shutil.copy(FIXTURE, shop / "KNOVIA_CART_demo-shop_qa.txt")
     return replace(Settings(), data_dir=tmp_path, chat_ui_url="http://127.0.0.1:9", api_url="http://127.0.0.1:9")
 
 
@@ -45,9 +45,9 @@ def make_run(settings, run_id, verdicts, *, statuses=None, answer_key="key A", n
         record.stages[sid].status = "done"
         record.stages[sid].duration_s = 65.0
     record.stages["evaluate"].details = {"evaluator_run_id": f"ev-{run_id}"}
-    (root / "run.json").write_text(json.dumps(record.to_dict()), encoding="utf-8")
-    (root / "conversation.json").write_text('{"turns": []}', encoding="utf-8")
-    (root / "answer_key.txt").write_text(answer_key, encoding="utf-8")
+    (root / "KNOVIA_CART_run.json").write_text(json.dumps(record.to_dict()), encoding="utf-8")
+    (root / "KNOVIA_CART_conversation.json").write_text('{"turns": []}', encoding="utf-8")
+    (root / "KNOVIA_CART_answer_key.txt").write_text(answer_key, encoding="utf-8")
     if evaluation:
         turns = [
             {
@@ -69,7 +69,7 @@ def make_run(settings, run_id, verdicts, *, statuses=None, answer_key="key A", n
             "verdict_counts": counts,
             "conversations": [{"flow": {"score": 0.8}}],
         }
-        (root / "evaluation.json").write_text(json.dumps({"run": {}, "summary": summary, "turns": turns}), encoding="utf-8")
+        (root / "KNOVIA_CART_evaluation.json").write_text(json.dumps({"run": {}, "summary": summary, "turns": turns}), encoding="utf-8")
     return root
 
 
@@ -78,7 +78,7 @@ def report(settings, run_id):
 
 
 def read_summary(root):
-    return json.loads((root / "summary.json").read_text(encoding="utf-8"))
+    return json.loads((root / "KNOVIA_CART_summary.json").read_text(encoding="utf-8"))
 
 
 def test_summary_has_the_result_and_every_turn(settings):
@@ -100,14 +100,14 @@ def test_summary_has_the_result_and_every_turn(settings):
     assert [t["number"] for t in s["look_at"]] == [2, 3]
     assert s["comparison"] is None
 
-    md = (root / "summary.md").read_text(encoding="utf-8")
+    md = (root / "KNOVIA_CART_summary.md").read_text(encoding="utf-8")
     assert "| pass / partial / fail | 1 / 1 / 1 |" in md
     assert "fail (not tested: rate-limited)" in md
     assert "No earlier run with the same answer key." in md
 
-    rec = load_run(root / "run.json")
+    rec = load_run(root / "KNOVIA_CART_run.json")
     assert rec.stages["report"].status == "done"
-    assert rec.stages["report"].outputs == ["summary.json", "summary.md"]
+    assert rec.stages["report"].outputs == ["KNOVIA_CART_summary.json", "KNOVIA_CART_summary.md"]
     assert rec.stages["report"].details["look_at"] == [2, 3]
 
 
@@ -144,7 +144,7 @@ def test_small_changes_are_within_the_judges_noise(settings):
 
     c = read_summary(root)["comparison"]
     assert c["net_steps"] == 1 and c["trend"] == "within noise"
-    assert "**within noise**" in (root / "summary.md").read_text(encoding="utf-8")
+    assert "**within noise**" in (root / "KNOVIA_CART_summary.md").read_text(encoding="utf-8")
 
 
 def test_identical_verdicts_are_the_same(settings):
@@ -162,10 +162,10 @@ def test_a_run_without_an_evaluation_fails_the_report(settings):
     result = report(settings, root.name)
 
     assert not result.ok
-    rec = load_run(root / "run.json")
+    rec = load_run(root / "KNOVIA_CART_run.json")
     assert rec.stages["report"].status == "failed"
     assert "stage 5 (evaluate) has not run" in rec.stages["report"].error
-    assert not (root / "summary.json").exists()
+    assert not (root / "KNOVIA_CART_summary.json").exists()
 
 
 def test_report_needs_an_existing_run(settings):

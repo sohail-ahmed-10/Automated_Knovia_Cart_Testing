@@ -17,6 +17,15 @@ from playwright.sync_api import TimeoutError as PWTimeout
 from playwright.sync_api import sync_playwright
 
 DEFAULT_URL = "http://localhost:5173"
+#: Page size without a window (headless): the same size for every saved screenshot.
+HEADLESS_VIEWPORT = {"width": 1280, "height": 900}
+#: Every file the pipeline saves, sends or receives starts with this.
+FILE_PREFIX = "KNOVIA_CART_"
+
+
+def upload_name(path: Path) -> str:
+    """The name the chat app sees, e.g. KNOVIA_CART_ippodo-tea.csv."""
+    return path.name if path.name.startswith(FILE_PREFIX) else f"{FILE_PREFIX}{path.name}"
 
 
 def health(base_url):
@@ -33,8 +42,14 @@ def upload_catalog(csv_path: Path, base_url=DEFAULT_URL, headless=True, skip_inv
     result = {"ok": False, "message": "", "products": None, "screenshot": None}
 
     with sync_playwright() as p:
-        browser = p.chromium.launch(headless=headless)
-        page = browser.new_page(viewport={"width": 1280, "height": 900})
+        # A shown window starts maximized and the page fills it (no_viewport), as in the
+        # runner's chat step. A fixed 1280x900 page in a shown window was smaller than the
+        # screen and, with Windows display scaling, ran below its bottom edge.
+        browser = p.chromium.launch(headless=headless, args=[] if headless else ["--start-maximized"])
+        if headless:
+            page = browser.new_page(viewport=HEADLESS_VIEWPORT)
+        else:
+            page = browser.new_page(no_viewport=True)
         try:
             log(f"Opening {base_url}")
             page.goto(base_url, wait_until="domcontentloaded", timeout=60_000)
@@ -43,8 +58,10 @@ def upload_catalog(csv_path: Path, base_url=DEFAULT_URL, headless=True, skip_inv
             dialog = page.get_by_role("dialog")
             dialog.wait_for(timeout=15_000)
 
-            log(f"Choosing file {csv_path.name}")
-            dialog.locator("input[type=file]").set_input_files(str(csv_path))
+            sent_as = upload_name(csv_path)
+            log(f"Choosing file {csv_path.name} (sent as {sent_as})")
+            dialog.locator("input[type=file]").set_input_files(
+                {"name": sent_as, "mimeType": "text/csv", "buffer": csv_path.read_bytes()})
 
             upload_btn = dialog.get_by_role("button", name="Upload and activate")
             # the app checks the file in the browser first; the button enables if it passes
@@ -83,7 +100,7 @@ def upload_catalog(csv_path: Path, base_url=DEFAULT_URL, headless=True, skip_inv
             summary = dialog.inner_text().strip()
             result["message"] = " ".join(summary.split())[:400]
             if screenshot_dir:
-                shot = Path(screenshot_dir) / "upload_result.png"
+                shot = Path(screenshot_dir) / f"{FILE_PREFIX}upload_result.png"
                 page.screenshot(path=str(shot))
                 result["screenshot"] = str(shot)
             done.click()
@@ -92,7 +109,7 @@ def upload_catalog(csv_path: Path, base_url=DEFAULT_URL, headless=True, skip_inv
         finally:
             if screenshot_dir and not result["screenshot"]:
                 try:
-                    shot = Path(screenshot_dir) / "upload_error.png"
+                    shot = Path(screenshot_dir) / f"{FILE_PREFIX}upload_error.png"
                     page.screenshot(path=str(shot))
                     result["screenshot"] = str(shot)
                 except Exception:

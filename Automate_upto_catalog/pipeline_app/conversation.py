@@ -1,7 +1,7 @@
 """
 Generate a multi-turn test conversation (customer question + correct answer) from a
-formatted catalog CSV, written as <dataset>_qa.txt in the Q&A format of the repository
-README's dataset hand-over (starts at [Turn 1], no header lines).
+formatted catalog CSV, written as KNOVIA_CART_<dataset>_qa.txt in the Q&A format of the
+repository README's dataset hand-over (starts at [Turn 1], no header lines).
 
 The correct answers follow how the current Knovia Cart assistant replies (seen in real
 conversation.json exports, December 2026), so the evaluator compares like with like:

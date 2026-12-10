@@ -6,7 +6,8 @@
     POST /api/jobs/current/stop   stop it
     GET  /api/runs                run history from data/runs/
     DELETE /api/runs/<dataset>/<run_id>   delete one run folder (not the one running now)
-    GET  /files/<path>            a file under data/ (?view=1 opens it in the browser)
+    GET  /files/<path>            a file under data/ (?view=1 opens it in the browser),
+                                  downloaded as KNOVIA_CART_<name>
 
 Binds to 127.0.0.1 only: the data is other shops' and stays on this machine.
 """
@@ -25,6 +26,17 @@ app = Flask(__name__, static_folder=None)
 pipeline = Pipeline()
 
 MAX_URLS = 50
+
+def download_name(rel: str) -> str:
+    """The name a file under data/ is downloaded as. A run's files also carry the dataset
+    and run id, as on the evaluator: runs/ippodo-tea/2026-12-10_075804/KNOVIA_CART_conversation.json
+    -> KNOVIA_CART_ippodo-tea_2026-12-10_075804_conversation.json."""
+    prefix = config.FILE_PREFIX
+    parts = rel.split("/")
+    name = parts[-1][len(prefix):] if parts[-1].startswith(prefix) else parts[-1]
+    if len(parts) == 4 and parts[0] == "runs":
+        name = f"{parts[1]}_{parts[2]}_{name}"
+    return f"{prefix}{name}"
 
 
 def _get_json(url: str, timeout: float = 3.0):
@@ -120,7 +132,8 @@ def data_file(rel: str):
     target = (base / rel).resolve()
     if base not in target.parents or not target.is_file():
         abort(404)
-    return send_from_directory(target.parent, target.name, as_attachment=request.args.get("view") != "1")
+    return send_from_directory(target.parent, target.name, as_attachment=request.args.get("view") != "1",
+                               download_name=download_name(target.relative_to(base).as_posix()))
 
 
 # --- the dashboard (built with `npm run build` in dashboard/) ----------------------------

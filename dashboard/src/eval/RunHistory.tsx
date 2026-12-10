@@ -1,8 +1,13 @@
-import { useState } from "react";
-import { TrashIcon } from "../components/icons";
+import { Fragment, useState } from "react";
+import { ChevronDownIcon, TrashIcon } from "../components/icons";
 import { fileUrl } from "./api";
 import { formatPercent } from "./logic";
+import { RunFiles } from "./RunFiles";
 import type { HistoryRow } from "./types";
+
+/** Runs from before each run kept its own dataset copy (server: <run>/dataset/). */
+const NO_DATASET = "Not kept for this run: runs made before the dataset copy was added have none.";
+const COLUMNS = 8;
 
 const STATUS: Record<string, { label: string; className: string }> = {
   completed: { label: "Completed", className: "bg-emerald-50 text-emerald-700 ring-emerald-200" },
@@ -33,6 +38,14 @@ export function RunHistory({ rows, onDelete, running }: Props) {
   const [confirming, setConfirming] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<string | null>(null);
   const [problem, setProblem] = useState<{ key: string; message: string } | null>(null);
+  const [open, setOpen] = useState<Set<string>>(() => new Set());
+  const toggle = (key: string) =>
+    setOpen((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
 
   const remove = async (row: HistoryRow) => {
     const key = rowKey(row);
@@ -74,13 +87,27 @@ export function RunHistory({ rows, onDelete, running }: Props) {
             const ev = row.evaluation;
             const key = rowKey(row);
             const live = running && row.status === "running";
+            const expanded = open.has(key);
+            const detailId = `run-files-${row.dataset}-${row.run_id}`;
             return (
+              <Fragment key={key}>
               <tr
-                key={key}
-                className={`border-b border-slate-100 last:border-0 ${confirming === key ? "bg-red-50/60" : "hover:bg-slate-50"}`}
+                className={`border-b border-slate-100 ${confirming === key ? "bg-red-50/60" : expanded ? "bg-slate-50" : "hover:bg-slate-50"}`}
               >
                 <td className="py-2 pr-3">
-                  <code className="text-xs text-slate-700">{row.run_id}</code>
+                  <button
+                    type="button"
+                    onClick={() => toggle(key)}
+                    aria-expanded={expanded}
+                    aria-controls={detailId}
+                    title={expanded ? "Hide this run's files" : "Show this run's files"}
+                    className="-ml-1 flex items-center gap-1 rounded-md px-1 py-0.5 text-left transition hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-brand-500"
+                  >
+                    <ChevronDownIcon
+                      className={`size-4 shrink-0 text-slate-400 transition-transform motion-reduce:transition-none ${expanded ? "" : "-rotate-90"}`}
+                    />
+                    <code className="text-xs text-slate-700">{row.run_id}</code>
+                  </button>
                 </td>
                 <td className="py-2 pr-3 text-slate-700">{row.dataset}</td>
                 <td className="py-2 pr-3">
@@ -158,6 +185,18 @@ export function RunHistory({ rows, onDelete, running }: Props) {
                   )}
                 </td>
               </tr>
+              {expanded && (
+                <tr id={detailId} className="border-b border-slate-100 bg-slate-50/60">
+                  <td colSpan={COLUMNS} className="px-6 py-4">
+                    <RunFiles
+                      files={row.files}
+                      noDataset={NO_DATASET}
+                      className="kc-fade-up"
+                    />
+                  </td>
+                </tr>
+              )}
+              </Fragment>
             );
           })}
         </tbody>

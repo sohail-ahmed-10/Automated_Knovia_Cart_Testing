@@ -25,7 +25,7 @@ record = {"shop": dataset, "run_id": run_dir.name, "status": "running", "stages"
 
 
 def save():
-    (run_dir / "run.json").write_text(json.dumps(record), encoding="utf-8")
+    (run_dir / "KNOVIA_CART_run.json").write_text(json.dumps(record), encoding="utf-8")
 
 
 def say(text):
@@ -47,7 +47,7 @@ for n in range(1, turns + 1):
     record["turns"][n - 1].update(status="answered", seconds=2.5)
 stages["chat"].update(status="done", started_at="2026-12-09T12:00:01+06:00",
                       finished_at="2026-12-09T12:00:09+06:00")
-(run_dir / "conversation.json").write_text("{}", encoding="utf-8")
+(run_dir / "KNOVIA_CART_conversation.json").write_text("{}", encoding="utf-8")
 say("stage chat: done")
 say("stage evaluate: started")
 if mode == "fail_evaluate":
@@ -64,7 +64,7 @@ say(f"  evaluator: running 36% LLM judge graded 1/{turns} turns")
 say(f"  evaluator: running 79% Scored {turns}/{turns} turns")
 say("  evaluator: completed 100% ")
 stages["evaluate"].update(status="done")
-(run_dir / "evaluation_report.pdf").write_bytes(b"%PDF-1.4")
+(run_dir / "KNOVIA_CART_evaluation_report.pdf").write_bytes(b"%PDF-1.4")
 say("saved evaluation.json, evaluation.csv, evaluation_report.pdf")
 say("stage evaluate: done")
 say("stage report: started")
@@ -77,7 +77,7 @@ summary = {
               for n in range(1, turns + 1)],
     "comparison": None,
 }
-(run_dir / "summary.json").write_text(json.dumps(summary), encoding="utf-8")
+(run_dir / "KNOVIA_CART_summary.json").write_text(json.dumps(summary), encoding="utf-8")
 say("stage report: done")
 record["status"] = "completed"
 save()

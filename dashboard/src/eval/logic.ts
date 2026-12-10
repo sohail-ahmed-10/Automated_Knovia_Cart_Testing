@@ -4,13 +4,13 @@ import type { EvalPhase, EvalProgress, Job, ShopRun, StageDef, StageId, Turn } f
 
 /** Every shop URL goes through these seven stages, then the next URL starts. */
 export const STAGES: StageDef[] = [
-  { id: "scrape", step: 1, title: "Scrape", part: "dataset", summary: "Shop website → raw products", output: "raw/products.csv" },
-  { id: "format", step: 2, title: "Format", part: "dataset", summary: "Chat app's catalog format", output: "<shop>.csv" },
-  { id: "qa", step: 3, title: "Q&A file", part: "dataset", summary: "Questions + correct answers", output: "<shop>_qa.txt" },
+  { id: "scrape", step: 1, title: "Scrape", part: "dataset", summary: "Shop website → raw products", output: "raw/KNOVIA_CART_products.csv" },
+  { id: "format", step: 2, title: "Format", part: "dataset", summary: "Chat app's catalog format", output: "KNOVIA_CART_<shop>.csv" },
+  { id: "qa", step: 3, title: "Q&A file", part: "dataset", summary: "Questions + correct answers", output: "KNOVIA_CART_<shop>_qa.txt" },
   { id: "load", step: 4, title: "Activate catalog", part: "dataset", summary: "Upload and activate in the chat app", output: "active catalog" },
-  { id: "chat", step: 5, title: "Chat", part: "test", summary: "Ask every question in the chat UI", output: "conversation.json" },
+  { id: "chat", step: 5, title: "Chat", part: "test", summary: "Ask every question in the chat UI", output: "KNOVIA_CART_conversation.json" },
   { id: "evaluate", step: 6, title: "Evaluate", part: "test", summary: "Evaluator scores each answer", output: "PDF, CSV, JSON" },
-  { id: "report", step: 7, title: "Report", part: "test", summary: "Pass rate, compared with last run", output: "summary.json" },
+  { id: "report", step: 7, title: "Report", part: "test", summary: "Pass rate, compared with last run", output: "KNOVIA_CART_summary.json" },
 ];
 
 export const STAGE_BY_ID = Object.fromEntries(STAGES.map((s) => [s.id, s])) as Record<StageId, StageDef>;
@@ -141,6 +141,21 @@ export function defaultShopIndex(job: Job): number {
 /** One URL per line (or separated by spaces or commas); blanks and repeats removed. */
 export function parseUrls(text: string): string[] {
   return [...new Set(text.split(/[\s,]+/).map((u) => u.trim()).filter(Boolean))];
+}
+
+/** Why the "Products per shop" value can't start a run, or null when it can. */
+export function maxProductsProblem(value: string): string | null {
+  if (value.trim() === "") return "Enter how many products to take from each shop.";
+  if (Number(value) === 0) return "Products per shop cannot be 0.";
+  return null;
+}
+
+/** Why the "Questions to ask" value can't start a run, or null when it can (empty = all). */
+export function turnsProblem(value: string): string | null {
+  if (value.trim() !== "" && Number(value) === 0) {
+    return "Questions to ask cannot be 0. Leave it empty to ask all questions.";
+  }
+  return null;
 }
 
 export function formatPercent(value: number): string {
