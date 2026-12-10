@@ -4,6 +4,10 @@ Sends the run's conversation.json and its answer key to the Knovia Chatbot Evalu
 through its HTTP API (no browser), waits until the evaluation is finished, and saves the
 results in the run folder: evaluation.json, evaluation.csv, evaluation_report.pdf.
 
+The evaluator grades reply text only, so each reply is sent with its product cards'
+price and stock lines (the shopper sees those cards next to the reply); the copy sent is
+kept as evaluator_conversation.json. See write_evaluator_conversation.
+
 The answer key is qa.txt. When only some turns were typed (--turns), the runner writes
 an answer key with just those turns, numbered 1..n like the conversation, so every bot
 answer is compared with its own correct answer.
@@ -30,6 +34,8 @@ from ..errors import StageFailed
 from ..evaluator_api import IN_PROGRESS, EvaluatorClient, EvaluatorError
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from ..pipeline import RunContext
 
 log = logging.getLogger("runner")
@@ -76,10 +82,14 @@ def _evaluate(ctx: RunContext, api: EvaluatorClient, exported_turns: int, answer
     if health.get("status") != "ok":
         raise StageFailed(f"evaluator at {settings.evaluator_url} is not healthy: {health}")
 
+    # The evaluator grades the reply text only, but the shopper also sees a card with each
+    # product's price and stock: send the replies with those lines, as the chat app writes them.
+    sent = write_evaluator_conversation(run.conversation_json, run.evaluator_conversation_json)
+
     # The evaluator lists uploads by file name: name them after the dataset and the run,
     # e.g. "KNOVIA_CART_kurand_2026-12-09_151413_conversation.json" (the files here keep their names).
     uploaded_as = run.upload_name(run.conversation_json.name)
-    upload = api.upload_conversation(run.conversation_json, name=uploaded_as)
+    upload = api.upload_conversation(sent, name=uploaded_as)
     upload_id = upload.get("upload_id")
     if not upload_id:
         raise StageFailed(f"the evaluator returned no upload_id: {upload}")
@@ -189,6 +199,105 @@ def _retry(what: str, call: Callable[[], T], give_up_at: float) -> T:
         if tries:
             log.info("evaluator reachable again (%s worked on try %d)", what, tries + 1)
         return result
+
+
+def write_evaluator_conversation(source: Path, target: Path) -> Path:
+    """Write `source` (conversation.json) to `target` with each reply's product card lines.
+
+    The chatbot keeps prices and stock out of its own sentences: the widget shows them on
+    a product card for each product in `products`. The evaluator reads only the reply
+    text, so without the cards it marks every price answer as missing the price. The
+    lines are written as the chatbot writes them in a plain-text reply ("- Title: note",
+    then "  Price: 99 JPY / Stock: 10"), after the reply, in English and Japanese.
+    A product whose line is already in the reply (a cart reply lists its items) is not
+    added twice.
+
+    Each product also gets one more evidence entry with its catalog price and stock in
+    yen ("Catalog price: 218 JPY. Stock: 10."). The judge reads the evidence, where the
+    price is otherwise a bare number, and would call the cards' "JPY" a made-up
+    currency (Taylor Stitch, 2026-12-10). The catalog keeps prices in yen and the
+    chatbot shows them as yen, so the entry states what the shopper was shown.
+
+    conversation.json itself stays as the chat app exported it.
+    Returns the path to upload: `target`, or `source` when no reply had cards.
+    """
+    data = json.loads(source.read_text(encoding="utf-8"))
+    changed = 0
+    for turn in data.get("turns") or []:
+        output = turn.get("output") if isinstance(turn, dict) else None
+        if not isinstance(output, dict):
+            continue
+        # Both run on every reply: a cart reply already has its lines but still needs the evidence.
+        lines_added = _add_card_lines(output)
+        if _add_price_evidence(output) or lines_added:
+            changed += 1
+    if not changed:
+        target.unlink(missing_ok=True)
+        return source
+    target.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    log.info("product card prices and stock (in yen) added to %d of %d replies for the evaluator (%s)",
+             changed, len(data.get("turns") or []), target.name)
+    return target
+
+
+def _add_card_lines(output: dict[str, Any]) -> bool:
+    english, japanese = output.get("english"), output.get("japanese")
+    if not isinstance(english, str) or not isinstance(japanese, str):
+        return False
+    lines: dict[str, list[str]] = {"en": [], "ja": []}
+    for product in output.get("products") or []:
+        title = product.get("title") if isinstance(product, dict) else None
+        if not title or f"- {title}:" in english:
+            continue
+        note = product.get("note") if isinstance(product.get("note"), dict) else {}
+        price, stock = product.get("price"), product.get("stock")
+        for lang, labels in (("en", ("Price", "Stock")), ("ja", ("価格", "在庫"))):
+            text = (note.get(lang) or "").strip()
+            lines[lang].append(f"- {title}: {text}" if text else f"- {title}")
+            lines[lang].append(f"  {labels[0]}: {_yen(price, lang)} / {labels[1]}: {_count(stock, lang)}")
+    if not lines["en"]:
+        return False
+    full = output.get("text")
+    rebuilt = full == f"English:\n{english}\n\n日本語:\n{japanese}"
+    output["english"] = f"{english.rstrip()}\n\n" + "\n".join(lines["en"])
+    output["japanese"] = f"{japanese.rstrip()}\n\n" + "\n".join(lines["ja"])
+    if rebuilt:
+        output["text"] = f"English:\n{output['english']}\n\n日本語:\n{output['japanese']}"
+    return True
+
+
+def _add_price_evidence(output: dict[str, Any]) -> bool:
+    """Add "Catalog price: 218 JPY. Stock: 10." to each product's evidence (once)."""
+    added = False
+    for product in output.get("products") or []:
+        if not isinstance(product, dict) or not product.get("title"):
+            continue
+        evidence = product.get("evidence")
+        if not isinstance(evidence, list):
+            evidence = product["evidence"] = []
+        chunk_id = f"catalog:{product.get('product_id', product['title'])}:price"
+        if any(isinstance(item, dict) and item.get("chunk_id") == chunk_id for item in evidence):
+            continue
+        evidence.append({
+            "chunk_id": chunk_id,
+            "text": f"{product['title']}\nCatalog price: {_yen(product.get('price'), 'en')}"
+                    f" (this store's catalog prices are in Japanese yen). Stock: {_count(product.get('stock'), 'en')}.",
+        })
+        added = True
+    return added
+
+
+def _yen(value: Any, lang: str) -> str:
+    """Like the chatbot: "1,200 JPY" / "1,200円", or "not listed" / "未掲載"."""
+    if not isinstance(value, int) or isinstance(value, bool):
+        return "not listed" if lang == "en" else "未掲載"
+    return f"{value:,} JPY" if lang == "en" else f"{value:,}円"
+
+
+def _count(value: Any, lang: str) -> str:
+    if not isinstance(value, int) or isinstance(value, bool):
+        return "not listed" if lang == "en" else "未掲載"
+    return str(value)
 
 
 def _write_answer_key(ctx: RunContext) -> Any:

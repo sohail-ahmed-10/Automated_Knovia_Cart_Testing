@@ -307,3 +307,98 @@ def test_summary_falls_back_to_counting_turns(tmp_path):
     numbers = evaluate_stage.summarize_evaluation(path)
     assert numbers["verdicts"] == {"pass": 2, "fail": 1} and numbers["total_turns"] == 3
     assert numbers["pass_rate"] is None
+
+
+def _reply(english, japanese, products):
+    return {"status": "ok", "text": f"English:\n{english}\n\n日本語:\n{japanese}",
+            "english": english, "japanese": japanese, "products": products}
+
+
+TOTE = {"title": "The Classic Tote", "price": 1285, "stock": 10,
+        "note": {"en": "Roomy and light.", "ja": "軽くて大きめです。"}}
+
+
+def test_the_evaluator_gets_each_reply_with_its_card_prices(tmp_path):
+    source, target = tmp_path / "conversation.json", tmp_path / "sent.json"
+    cart_line = "- The Classic Tote: Roomy and light.\n  Price: 1,285 JPY / Stock: 10"
+    turns = [
+        {"turn": 1, "input": "How much is the tote?",
+         "output": _reply("The Classic Tote is in stock.", "在庫がございます。", [TOTE])},
+        # A cart reply already lists its item: it is not added twice.
+        {"turn": 2, "input": "Add it.",
+         "output": _reply(f"Prepared.\n\n{cart_line}", "ご用意しました。", [TOTE])},
+        {"turn": 3, "input": "Thanks!", "output": _reply("You're welcome!", "どういたしまして。", [])},
+        {"turn": 4, "input": "And the pouch?",
+         "output": _reply("It is out of stock.", "在庫切れです。",
+                          [{"title": "The Pouch", "price": None, "stock": 0, "note": {}}])},
+    ]
+    original = json.dumps({"conversation_id": "c1", "turns": turns}, ensure_ascii=False)
+    source.write_text(original, encoding="utf-8")
+
+    assert evaluate_stage.write_evaluator_conversation(source, target) == target
+    sent = json.loads(target.read_text(encoding="utf-8"))
+    first = sent["turns"][0]["output"]
+    assert first["english"] == ("The Classic Tote is in stock.\n\n"
+                                "- The Classic Tote: Roomy and light.\n  Price: 1,285 JPY / Stock: 10")
+    assert first["japanese"] == "在庫がございます。\n\n- The Classic Tote: 軽くて大きめです。\n  価格: 1,285円 / 在庫: 10"
+    assert first["text"] == f"English:\n{first['english']}\n\n日本語:\n{first['japanese']}"
+    assert sent["turns"][1]["output"]["english"] == turns[1]["output"]["english"]
+    assert sent["turns"][2]["output"] == turns[2]["output"]
+    # The judge reads the evidence: it says the price is in yen, so "JPY" is not a guess.
+    assert first["products"][0]["evidence"] == [{
+        "chunk_id": "catalog:The Classic Tote:price",
+        "text": "The Classic Tote\nCatalog price: 1,285 JPY (this store's catalog prices are in Japanese yen). Stock: 10.",
+    }]
+    assert sent["turns"][1]["output"]["products"][0]["evidence"] == first["products"][0]["evidence"]
+    assert sent["turns"][3]["output"]["products"][0]["evidence"][0]["text"].startswith(
+        "The Pouch\nCatalog price: not listed (")
+    assert sent["turns"][3]["output"]["english"].endswith(
+        "- The Pouch\n  Price: not listed / Stock: 0")
+    assert sent["conversation_id"] == "c1"
+    assert source.read_text(encoding="utf-8") == original  # the run keeps what the chat app exported
+
+
+def test_price_evidence_is_added_after_the_catalog_evidence(tmp_path):
+    source, target = tmp_path / "conversation.json", tmp_path / "sent.json"
+    jacket = {"product_id": "7759504113741", "title": "The Alta Jacket", "price": 218, "stock": 10,
+              "evidence": [{"chunk_id": "prod:7759504113741:default", "text": "Sherpa fleece."}]}
+    source.write_text(json.dumps({"turns": [
+        {"turn": 1, "output": _reply("Here is a warm jacket.", "暖かいジャケットです。", [jacket])}]}),
+        encoding="utf-8")
+
+    evaluate_stage.write_evaluator_conversation(source, target)
+    evidence = json.loads(target.read_text(encoding="utf-8"))["turns"][0]["output"]["products"][0]["evidence"]
+    assert [item["chunk_id"] for item in evidence] == [
+        "prod:7759504113741:default", "catalog:7759504113741:price"]
+    assert "Catalog price: 218 JPY" in evidence[1]["text"]
+
+
+def test_replies_without_cards_are_sent_as_exported(tmp_path):
+    source, target = tmp_path / "conversation.json", tmp_path / "sent.json"
+    target.write_text("left over from an earlier try", encoding="utf-8")
+    source.write_text(json.dumps({"turns": [{"turn": 1, "output": {"status": "ok", "text": "x"}}]}),
+                      encoding="utf-8")
+
+    assert evaluate_stage.write_evaluator_conversation(source, target) == source
+    assert not target.exists()
+
+
+def test_the_stage_uploads_the_replies_with_card_prices(setup, monkeypatch):
+    def chat_with_cards(ctx):
+        turns = [{"turn": i, "input": t.customer,
+                  "output": _reply("Here it is.", "こちらです。", [TOTE])}
+                 for i, t in enumerate(ctx.turns, 1)]
+        ctx.run.conversation_json.write_text(json.dumps({"turns": turns}, ensure_ascii=False), encoding="utf-8")
+        for rec in ctx.journal.record.turns:
+            rec.status = "answered"
+        return {}
+
+    monkeypatch.setitem(pipeline.STAGE_FUNCTIONS, "chat", chat_with_cards)
+    fake = FakeEvaluator()
+    result = run_pipeline(RunOptions("demo-shop"), setup(fake))
+
+    assert result.ok, result.message
+    assert "Price: 1,285 JPY / Stock: 10" in fake.received["conversation"]
+    assert fake.received["conversation_name"] == f"KNOVIA_CART_demo-shop_{result.run_dir.name}_conversation.json"
+    assert (result.run_dir / "KNOVIA_CART_evaluator_conversation.json").is_file()
+    assert "Price:" not in (result.run_dir / "KNOVIA_CART_conversation.json").read_text(encoding="utf-8")

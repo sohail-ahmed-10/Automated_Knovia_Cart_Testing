@@ -73,6 +73,11 @@ class RunPaths:
     def conversation_json(self) -> Path:
         return self.root / prefixed("conversation.json")
 
+    @property
+    def evaluator_conversation_json(self) -> Path:
+        """conversation.json as sent to the evaluator: each reply with its product cards' lines."""
+        return self.root / prefixed("evaluator_conversation.json")
+
     def upload_name(self, filename: str) -> str:
         """The name a file of this run gets on the evaluator, which lists uploads by file name:
         "KNOVIA_CART_<dataset>_<run_id>_conversation.json" says which dataset and run it is."""
