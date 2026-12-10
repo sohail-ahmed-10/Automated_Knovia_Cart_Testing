@@ -4,13 +4,13 @@ import type { EvalPhase, EvalProgress, Job, ShopRun, StageDef, StageId, Turn } f
 
 /** Every shop URL goes through these seven stages, then the next URL starts. */
 export const STAGES: StageDef[] = [
-  { id: "scrape", step: 1, title: "Scrape", part: "dataset", summary: "Shop website → raw products", output: "raw/products.csv" },
-  { id: "format", step: 2, title: "Format", part: "dataset", summary: "Chat app's catalog format", output: "<shop>.csv" },
-  { id: "qa", step: 3, title: "Q&A file", part: "dataset", summary: "Questions + correct answers", output: "<shop>_qa.txt" },
+  { id: "scrape", step: 1, title: "Scrape", part: "dataset", summary: "Shop website → raw products", output: "raw/KNOVIA_CART_products.csv" },
+  { id: "format", step: 2, title: "Format", part: "dataset", summary: "Chat app's catalog format", output: "KNOVIA_CART_<shop>.csv" },
+  { id: "qa", step: 3, title: "Q&A file", part: "dataset", summary: "Questions + correct answers", output: "KNOVIA_CART_<shop>_qa.txt" },
   { id: "load", step: 4, title: "Activate catalog", part: "dataset", summary: "Upload and activate in the chat app", output: "active catalog" },
-  { id: "chat", step: 5, title: "Chat", part: "test", summary: "Ask every question in the chat UI", output: "conversation.json" },
+  { id: "chat", step: 5, title: "Chat", part: "test", summary: "Ask every question in the chat UI", output: "KNOVIA_CART_conversation.json" },
   { id: "evaluate", step: 6, title: "Evaluate", part: "test", summary: "Evaluator scores each answer", output: "PDF, CSV, JSON" },
-  { id: "report", step: 7, title: "Report", part: "test", summary: "Pass rate, compared with last run", output: "summary.json" },
+  { id: "report", step: 7, title: "Report", part: "test", summary: "Pass rate, compared with last run", output: "KNOVIA_CART_summary.json" },
 ];
 
 export const STAGE_BY_ID = Object.fromEntries(STAGES.map((s) => [s.id, s])) as Record<StageId, StageDef>;
