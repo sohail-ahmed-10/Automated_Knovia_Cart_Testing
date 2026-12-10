@@ -1,6 +1,6 @@
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
-import { AlertIcon, CheckIcon, DownloadIcon, ExternalLinkIcon, PlayIcon, StopIcon, XIcon } from "../components/icons";
-import { fileUrl, usePipeline } from "./api";
+import { AlertIcon, CheckIcon, ExternalLinkIcon, PlayIcon, StopIcon, XIcon } from "../components/icons";
+import { usePipeline } from "./api";
 import {
   STAGES,
   STAGE_BY_ID,
@@ -11,12 +11,15 @@ import {
   evalPercent,
   formatDuration,
   formatPercent,
+  maxProductsProblem,
   parseUrls,
   stagesDone,
+  turnsProblem,
 } from "./logic";
 import { EvalProgressPanel } from "./EvalProgressPanel";
 import { PipelineStages } from "./PipelineStages";
 import { ResultPanel } from "./ResultPanel";
+import { RunFiles } from "./RunFiles";
 import { RunHistory } from "./RunHistory";
 import { Spinner } from "./StatusBadges";
 import { TurnGrid } from "./TurnGrid";
@@ -43,7 +46,9 @@ export function EvalPipelinePage() {
         <ServiceChips status={status} />
       </header>
 
-      <main className="flex-1 overflow-y-auto">
+      {/* The only scroll area. `relative` keeps absolutely placed content (e.g. `sr-only`
+          labels) inside it: otherwise it is placed against the page and makes the window scroll. */}
+      <main className="relative min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto max-w-7xl space-y-6 px-4 py-6">
           {error && <Banner tone="error">{error}</Banner>}
           <NewRun running={running} status={status} start={start} stop={stop} stopping={!!job?.stop_requested} />
@@ -129,20 +134,29 @@ function NewRun(props: {
 }) {
   const { running, status } = props;
   const [text, setText] = useState(() => localStorage.getItem(URLS_KEY) ?? "");
-  const [maxProducts, setMaxProducts] = useState(200);
+  const [maxProducts, setMaxProducts] = useState("200");
   const [turns, setTurns] = useState("");
   const [headed, setHeaded] = useState(false);
   const [newQa, setNewQa] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const urls = parseUrls(text);
+  const productsProblem = maxProductsProblem(maxProducts);
+  const questionsProblem = turnsProblem(turns);
 
   useEffect(() => localStorage.setItem(URLS_KEY, text), [text]);
+  // A "Can't start" message is about the options: drop it as soon as they are edited.
+  useEffect(() => setProblem((p) => (p?.startsWith("Can't start") ? null : p)), [maxProducts, turns]);
 
   const onStart = async () => {
+    const optionsProblem = productsProblem ?? questionsProblem;
+    if (optionsProblem) {
+      setProblem(`Can't start: ${optionsProblem}`);
+      return;
+    }
     setProblem(null);
     try {
       await props.start(urls, {
-        max_products: maxProducts,
+        max_products: Number(maxProducts),
         turns: turns ? Number(turns) : null,
         headed,
         new_qa: newQa,
@@ -178,8 +192,8 @@ function NewRun(props: {
 
         <fieldset disabled={running} className="space-y-3 text-sm">
           <legend className="mb-1.5 text-sm font-medium text-slate-700">Options</legend>
-          <NumberField label="Products per shop" value={String(maxProducts)} onChange={(v) => setMaxProducts(Number(v) || 1)} hint="at most" />
-          <NumberField label="Questions to ask" value={turns} placeholder="all" onChange={setTurns} hint="first N; empty = all" />
+          <NumberField label="Products per shop" value={maxProducts} onChange={setMaxProducts} hint="at most" error={productsProblem} />
+          <NumberField label="Questions to ask" value={turns} placeholder="all" onChange={setTurns} hint="first N; empty = all" error={questionsProblem} />
           <Check checked={newQa} onChange={setNewQa} label="Write a new Q&A file" hint="otherwise a Q&A file that still fits the catalog is kept" />
           <Check checked={headed} onChange={setHeaded} label="Show the browser" hint="watch the upload and the chat" />
         </fieldset>
@@ -444,44 +458,8 @@ function ShopHeader({ shop }: { shop: ShopRun }) {
 
 // --- files and log ------------------------------------------------------------------------
 
-const DATASET_FILES = ["Catalog CSV", "Q&A file", "Raw scrape", "Upload screenshot"];
-const RESULT_FILES: [string, string][] = [
-  ["evaluation_report.pdf", "Evaluation report (PDF)"],
-  ["evaluation.csv", "Evaluation (CSV)"],
-  ["evaluation.json", "Evaluation (JSON)"],
-  ["summary.md", "Summary"],
-  ["conversation.json", "Conversation (JSON)"],
-  ["run.log", "Runner log"],
-];
-
 function Files({ files }: { files: Record<string, string> }) {
-  const dataset = DATASET_FILES.filter((name) => files[name]).map((name) => [name, name] as [string, string]);
-  const results = RESULT_FILES.filter(([name]) => files[name]);
-  if (dataset.length + results.length === 0) return null;
-  const list = (title: string, items: [string, string][]) =>
-    items.length > 0 && (
-      <div>
-        <p className="mb-1.5 text-xs font-medium tracking-wide text-slate-500 uppercase">{title}</p>
-        <ul className="space-y-1">
-          {items.map(([key, label]) => (
-            <li key={key} className="flex items-center gap-2 text-sm">
-              <a href={fileUrl(files[key], true)} target="_blank" rel="noreferrer" className="min-w-0 flex-1 truncate text-brand-700 hover:underline" title={files[key]}>
-                {label}
-              </a>
-              <a href={fileUrl(files[key])} className="rounded p-1 text-slate-500 hover:bg-slate-100 hover:text-slate-800" aria-label={`Download ${label}`}>
-                <DownloadIcon className="size-4" />
-              </a>
-            </li>
-          ))}
-        </ul>
-      </div>
-    );
-  return (
-    <div className="mt-5 grid gap-4 border-t border-slate-100 pt-4 sm:grid-cols-2">
-      {list("Test results", results)}
-      {list("Dataset", dataset)}
-    </div>
-  );
+  return <RunFiles files={files} className="mt-5 border-t border-slate-100 pt-4" />;
 }
 
 function LogPanel({ shop, filter, onClear }: { shop: ShopRun; filter: StageId | null; onClear: () => void }) {
@@ -584,22 +562,40 @@ function Banner({ tone, children }: { tone: "warn" | "error"; children: ReactNod
   );
 }
 
-function NumberField(props: { label: string; value: string; hint: string; placeholder?: string; onChange: (v: string) => void }) {
+function NumberField(props: {
+  label: string;
+  value: string;
+  hint: string;
+  placeholder?: string;
+  error?: string | null;
+  onChange: (v: string) => void;
+}) {
+  const border = props.error
+    ? "border-red-400 focus:border-red-500 focus:ring-red-200"
+    : "border-slate-300 focus:border-brand-500 focus:ring-brand-200";
   return (
-    <label className="flex items-center justify-between gap-3">
-      <span>
-        <span className="block text-slate-700">{props.label}</span>
-        <span className="block text-xs text-slate-500">{props.hint}</span>
-      </span>
-      <input
-        type="text"
-        inputMode="numeric"
-        value={props.value}
-        placeholder={props.placeholder}
-        onChange={(e) => props.onChange(e.target.value.replace(/\D/g, "").slice(0, 4))}
-        className="w-20 rounded-lg border border-slate-300 px-2 py-1.5 text-right text-sm tabular-nums shadow-sm focus:border-brand-500 focus:ring-2 focus:ring-brand-200 focus:outline-none disabled:bg-slate-50"
-      />
-    </label>
+    <div>
+      <label className="flex items-center justify-between gap-3">
+        <span>
+          <span className="block text-slate-700">{props.label}</span>
+          <span className="block text-xs text-slate-500">{props.hint}</span>
+        </span>
+        <input
+          type="text"
+          inputMode="numeric"
+          value={props.value}
+          placeholder={props.placeholder}
+          aria-invalid={props.error ? true : undefined}
+          onChange={(e) => props.onChange(e.target.value.replace(/\D/g, "").slice(0, 4))}
+          className={`w-20 rounded-lg border px-2 py-1.5 text-right text-sm tabular-nums shadow-sm focus:ring-2 focus:outline-none disabled:bg-slate-50 ${border}`}
+        />
+      </label>
+      {props.error && (
+        <p role="alert" className="mt-1 text-xs text-red-700">
+          {props.error}
+        </p>
+      )}
+    </div>
   );
 }
 
