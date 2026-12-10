@@ -145,6 +145,12 @@ def rename_unprefixed_files(data_dir: Path) -> list[tuple[Path, Path]]:
     renames: list[Path] = []
     for run_dir in sorted((data_dir / "runs").glob("*/*")):
         renames += [run_dir / n for n in _UNPREFIXED_RUN_FILES]
+        # The run's own copy of its dataset (made by the dashboard's server), same names.
+        kept = run_dir / "dataset"
+        shop = run_dir.parent.name
+        renames += [kept / f"{shop}.csv", kept / f"{shop}_qa.txt"]
+        renames += [kept / n for n in _UNPREFIXED_DATASET_FILES]
+        renames += [kept / "raw" / n for n in _UNPREFIXED_RAW_FILES]
     for ds in sorted((data_dir / "datasets").glob("*")):
         if not ds.is_dir():
             continue

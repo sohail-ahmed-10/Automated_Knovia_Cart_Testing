@@ -201,10 +201,23 @@ def test_files_saved_before_the_prefix_are_renamed(tmp_path):
         path.write_text("x", encoding="utf-8")
     (run / "evaluation.json").write_text("old", encoding="utf-8")
     (run / "KNOVIA_CART_evaluation.json").write_text("new", encoding="utf-8")
+    # The run's own copy of its dataset (server: <run>/dataset/), saved before the prefix.
+    kept = run / "dataset"
+    (kept / "raw").mkdir(parents=True)
+    for path in (kept / "demo-shop.csv", kept / "demo-shop_qa.txt", kept / "upload_result.png",
+                 kept / "raw" / "products.csv", kept / "raw" / "variants.csv"):
+        path.write_text("x", encoding="utf-8")
 
-    renamed = {new.name for _, new in rename_unprefixed_files(tmp_path)}
+    renamed = {new.relative_to(tmp_path).as_posix() for _, new in rename_unprefixed_files(tmp_path)}
 
-    assert renamed == {"KNOVIA_CART_run.json", "KNOVIA_CART_answer_key.txt", "KNOVIA_CART_products.csv",
-                       "KNOVIA_CART_demo-shop.csv", "KNOVIA_CART_demo-shop_qa.txt"}
+    r, d = "runs/demo-shop/2026-12-09_101500", "datasets/demo-shop"
+    assert renamed == {
+        f"{r}/KNOVIA_CART_run.json", f"{r}/KNOVIA_CART_answer_key.txt",
+        f"{d}/raw/demo-shop_com/KNOVIA_CART_products.csv", f"{d}/KNOVIA_CART_demo-shop.csv",
+        f"{d}/KNOVIA_CART_demo-shop_qa.txt",
+        f"{r}/dataset/KNOVIA_CART_demo-shop.csv", f"{r}/dataset/KNOVIA_CART_demo-shop_qa.txt",
+        f"{r}/dataset/KNOVIA_CART_upload_result.png", f"{r}/dataset/raw/KNOVIA_CART_products.csv",
+        f"{r}/dataset/raw/KNOVIA_CART_variants.csv",
+    }
     assert (run / "evaluation.json").read_text(encoding="utf-8") == "old"  # its new name is taken: left alone
     assert rename_unprefixed_files(tmp_path) == []
