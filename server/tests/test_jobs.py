@@ -39,20 +39,20 @@ class FakeSteps:
         if store == self.fail_store:
             raise RuntimeError("HTTP 404: not a Shopify store")
         log(f"scraped {store}")
-        raw = self._dir(dataset) / "raw" / "products.csv"
+        raw = self._dir(dataset) / "raw" / "KNOVIA_CART_products.csv"
         raw.parent.mkdir(exist_ok=True)
         raw.write_text("id\n1\n", encoding="utf-8")
         return raw
 
     def format_dataset(self, raw, store, dataset, log):
         self.calls.append(("format", store))
-        csv = self._dir(dataset) / f"{dataset}.csv"
+        csv = self._dir(dataset) / f"KNOVIA_CART_{dataset}.csv"
         csv.write_text("id\n1\n", encoding="utf-8")
         return {"catalog_csv": csv, "products": 3, "in_stock": 3, "synthetic": {}}
 
     def write_qa(self, catalog_csv, store, dataset, log, new=False):
         self.calls.append(("qa", store))
-        qa = self._dir(dataset) / f"{dataset}_qa.txt"
+        qa = self._dir(dataset) / f"KNOVIA_CART_{dataset}_qa.txt"
         qa.write_text(QA, encoding="utf-8")
         return {"qa_txt": qa, "turns": 3, "generator": "offline", "issues": [], "kept": False}
 
@@ -95,8 +95,8 @@ def test_each_url_runs_all_stages_in_order(data):
     assert [t["status"] for t in shop.turns] == ["answered"] * 3
     assert [t["verdict"] for t in shop.turns] == ["partial", "pass", "pass"]
     assert shop.result["evaluation"]["pass"] == 2
-    assert shop.files["Catalog CSV"] == "datasets/kurand/kurand.csv"
-    assert shop.files["evaluation_report.pdf"] == "runs/kurand/2026-12-09_120000/evaluation_report.pdf"
+    assert shop.files["Catalog CSV"] == "datasets/kurand/KNOVIA_CART_kurand.csv"
+    assert shop.files["evaluation_report.pdf"] == "runs/kurand/2026-12-09_120000/KNOVIA_CART_evaluation_report.pdf"
     assert any(line["stage"] == "evaluate" for line in shop.log)
 
 
@@ -319,8 +319,8 @@ def test_saved_conversation_in_the_chat_stage_is_not_evaluator_progress(tmp_path
 def make_run_dir(data, dataset="kurand", run_id="2026-12-09_151413", status="completed"):
     run_dir = data / "runs" / dataset / run_id
     run_dir.mkdir(parents=True)
-    (run_dir / "run.json").write_text(json.dumps({"status": status, "turns": []}), encoding="utf-8")
-    (run_dir / "evaluation.json").write_text("{}", encoding="utf-8")
+    (run_dir / "KNOVIA_CART_run.json").write_text(json.dumps({"status": status, "turns": []}), encoding="utf-8")
+    (run_dir / "KNOVIA_CART_evaluation.json").write_text("{}", encoding="utf-8")
     return run_dir
 
 
@@ -371,7 +371,7 @@ def test_a_refused_move_leaves_the_run_whole(data, monkeypatch):
     monkeypatch.setattr(jobs.Path, "rename", busy)
     with pytest.raises(jobs.RunBusy, match="open in another program"):
         jobs.delete_run("kurand", run_dir.name, None)
-    assert (run_dir / "run.json").is_file() and (run_dir / "evaluation.json").is_file()
+    assert (run_dir / "KNOVIA_CART_run.json").is_file() and (run_dir / "KNOVIA_CART_evaluation.json").is_file()
 
 
 def test_delete_route(data, monkeypatch):

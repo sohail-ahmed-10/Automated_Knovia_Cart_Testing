@@ -17,6 +17,8 @@ DATASET_PART = REPO / "Automate_upto_catalog"
 RUNNER_SRC = REPO / "runner" / "src"
 RUNNER_ENV = REPO / "runner" / ".env"
 DATA = REPO / "data"
+#: Every file the pipeline saves, sends or receives starts with this (KNOVIA_CART_run.json, ...).
+FILE_PREFIX = "KNOVIA_CART_"
 DASHBOARD_DIST = REPO / "dashboard" / "dist"
 
 # Both parts are imported from their folders, unchanged.

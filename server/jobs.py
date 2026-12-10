@@ -34,9 +34,15 @@ from . import config
 
 STAGES = ("scrape", "format", "qa", "load", "chat", "evaluate", "report")
 RUNNER_STAGES = ("chat", "evaluate", "report")
-#: Files of a run folder the dashboard offers for download.
+#: Files of a run folder the dashboard offers for download, by name without the prefix
+#: (the dashboard's keys); on disk each is KNOVIA_CART_<name>.
 RUN_FILES = ("evaluation_report.pdf", "evaluation.csv", "evaluation.json", "summary.md",
              "conversation.json", "run.log")
+
+
+def run_file(run_dir: Path, name: str) -> Path:
+    """A file the runner saved in a run folder: run_file(d, "run.json") -> d/KNOVIA_CART_run.json."""
+    return run_dir / f"{config.FILE_PREFIX}{name}"
 
 
 class Stopped(Exception):
@@ -259,7 +265,7 @@ class Pipeline:
                                 creationflags=flags)
         shop.proc = proc
         run_dir = self._run_dir
-        follower = _RunnerOutput(shop, run_json=lambda: (d / "run.json") if (d := run_dir(shop)) else None)
+        follower = _RunnerOutput(shop, run_json=lambda: run_file(d, "run.json") if (d := run_dir(shop)) else None)
         for line in proc.stdout:
             follower.line(line.rstrip())
         code = proc.wait()
@@ -286,9 +292,9 @@ class Pipeline:
     def _read_run_files(self, shop: ShopRun) -> None:
         """After the runner: stage states and turns from run.json, verdicts from summary.json."""
         run_dir = self._run_dir(shop)
-        if not run_dir or not (run_dir / "run.json").is_file():
+        if not run_dir or not run_file(run_dir, "run.json").is_file():
             return
-        record = json.loads((run_dir / "run.json").read_text(encoding="utf-8"))
+        record = json.loads(run_file(run_dir, "run.json").read_text(encoding="utf-8"))
         for sid in RUNNER_STAGES:
             src = record.get("stages", {}).get(sid) or {}
             if src.get("status") in ("done", "failed", "running", "skipped"):
@@ -297,7 +303,7 @@ class Pipeline:
                                         finished=_ts(src.get("finished_at")))
         _apply_turns(shop.turns, record.get("turns", []))
         by_number = {t["number"]: t for t in shop.turns}
-        summary_path = run_dir / "summary.json"
+        summary_path = run_file(run_dir, "summary.json")
         if summary_path.is_file():
             summary = json.loads(summary_path.read_text(encoding="utf-8"))
             for t in summary.get("turns", []):
@@ -307,13 +313,13 @@ class Pipeline:
             shop.result = {"evaluation": summary.get("evaluation"), "chat": summary.get("chat"),
                            "comparison": summary.get("comparison")}
         for name in RUN_FILES:
-            if (run_dir / name).is_file():
-                shop.files[name] = _rel(run_dir / name)
+            if run_file(run_dir, name).is_file():
+                shop.files[name] = _rel(run_file(run_dir, name))
 
     def _mark_run_stopped(self, shop: ShopRun) -> None:
         """The runner was killed: say so in its run.json, as the runner does after Ctrl+C."""
         run_dir = self._run_dir(shop)
-        path = run_dir / "run.json" if run_dir else None
+        path = run_file(run_dir, "run.json") if run_dir else None
         if not path or not path.is_file():
             return
         record = json.loads(path.read_text(encoding="utf-8"))
@@ -516,7 +522,7 @@ def delete_run(dataset: str, run_id: str, job: Job | None) -> Path:
         raise RunNotFound(f"no run {dataset}/{run_id}")
     base = (config.DATA / "runs").resolve()
     run_dir = (base / dataset / run_id).resolve()
-    if run_dir.parent.parent != base or not (run_dir / "run.json").is_file():
+    if run_dir.parent.parent != base or not run_file(run_dir, "run.json").is_file():
         raise RunNotFound(f"no run {dataset}/{run_id}")
     if job and job.status == "running" and any(
         s.dataset == dataset and s.run_id == run_id and s.status == "running" for s in job.shops
@@ -542,23 +548,23 @@ def list_runs(limit: int = 100) -> list[dict[str, Any]]:
     base = config.DATA / "runs"
     if not base.is_dir():
         return rows
-    for run_json in base.glob("*/*/run.json"):
+    for run_json in base.glob(f"*/*/{config.FILE_PREFIX}run.json"):
         try:
             record = json.loads(run_json.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
         run_dir = run_json.parent
         evaluation = None
-        if (run_dir / "summary.json").is_file():
+        if run_file(run_dir, "summary.json").is_file():
             try:
-                evaluation = json.loads((run_dir / "summary.json").read_text(encoding="utf-8")).get("evaluation")
+                evaluation = json.loads(run_file(run_dir, "summary.json").read_text(encoding="utf-8")).get("evaluation")
             except (OSError, ValueError):
                 pass
         rows.append({
             "dataset": run_dir.parent.name, "run_id": run_dir.name, "status": record.get("status"),
             "started_at": record.get("started_at"), "error": record.get("error"),
             "turns": len(record.get("turns", [])), "evaluation": evaluation,
-            "files": {n: _rel(run_dir / n) for n in RUN_FILES if (run_dir / n).is_file()},
+            "files": {n: _rel(run_file(run_dir, n)) for n in RUN_FILES if run_file(run_dir, n).is_file()},
         })
     rows.sort(key=lambda r: r["started_at"] or "", reverse=True)
     return rows[:limit]
