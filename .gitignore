@@ -33,3 +33,6 @@ playwright/.cache/
 .idea/
 Thumbs.db
 .DS_Store
+
+# Claude Code settings (local to each developer)
+.claude/
