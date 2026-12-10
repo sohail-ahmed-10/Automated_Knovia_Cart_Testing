@@ -317,7 +317,7 @@ def _count_failure(in_a_row: int) -> int:
 
 
 def _screenshot(ctx: RunContext, page: Page) -> None:
-    path = ctx.run.root / "chat_failure.png"
+    path = ctx.run.chat_failure_png
     try:
         page.screenshot(path=str(path), full_page=True)
         log.info("screenshot of the failure: %s", path.name)

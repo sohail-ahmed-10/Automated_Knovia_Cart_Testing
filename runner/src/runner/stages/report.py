@@ -206,7 +206,7 @@ def _compare(
 
 def _previous_run(run: RunPaths, record: RunRecord, data_dir: Path) -> tuple[RunPaths, RunRecord, dict[str, Any]] | None:
     """The latest earlier run of the dataset that was evaluated with the same answer key."""
-    key = run.root / "answer_key.txt"
+    key = run.answer_key_txt
     base = data_dir / "runs" / record.shop
     if not key.is_file() or not base.is_dir():
         return None
@@ -215,7 +215,7 @@ def _previous_run(run: RunPaths, record: RunRecord, data_dir: Path) -> tuple[Run
         if folder.name >= run.root.name:
             continue  # only earlier runs (run ids sort by time)
         candidate = RunPaths(folder)
-        other_key = folder / "answer_key.txt"
+        other_key = candidate.answer_key_txt
         if not (candidate.evaluation_json.is_file() and candidate.run_json.is_file() and other_key.is_file()):
             continue
         if other_key.read_bytes() != key_bytes:

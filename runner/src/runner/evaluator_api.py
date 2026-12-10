@@ -23,13 +23,28 @@ IN_PROGRESS = ("queued", "running")
 
 
 class EvaluatorError(RuntimeError):
-    pass
+    """A failed call. `retryable`: a network problem or a 5xx, so the same call may work
+    if tried again; False for answers that will not change (4xx, bad JSON)."""
+
+    def __init__(self, message: str, retryable: bool = False) -> None:
+        super().__init__(message)
+        self.retryable = retryable
 
 
 class EvaluatorClient:
-    def __init__(self, base_url: str, timeout_s: float = 60.0, transport: httpx.BaseTransport | None = None) -> None:
+    def __init__(
+        self,
+        base_url: str,
+        timeout_s: float = 60.0,
+        connect_timeout_s: float = 5.0,
+        transport: httpx.BaseTransport | None = None,
+    ) -> None:
+        """`connect_timeout_s`: how long to wait for the connection to open. On the LAN a
+        live evaluator connects in milliseconds, so a short wait finds a dead one quickly
+        (Windows alone gives up after ~21 s). `timeout_s` covers the rest (uploads, PDF)."""
         self.base_url = base_url.rstrip("/")
-        self._http = httpx.Client(base_url=self.base_url, timeout=timeout_s, transport=transport)
+        timeout = httpx.Timeout(timeout_s, connect=connect_timeout_s)
+        self._http = httpx.Client(base_url=self.base_url, timeout=timeout, transport=transport)
 
     def close(self) -> None:
         self._http.close()
@@ -71,10 +86,15 @@ class EvaluatorClient:
     def _request(self, method: str, path: str, **kwargs: Any) -> httpx.Response:
         try:
             response = self._http.request(method, path, **kwargs)
+        except httpx.TransportError as exc:  # no connection, timeout, connection dropped
+            raise EvaluatorError(f"{method} {self.base_url}{path} failed: {_describe(exc)}", retryable=True) from exc
         except httpx.HTTPError as exc:
-            raise EvaluatorError(f"{method} {self.base_url}{path} failed: {exc}") from exc
+            raise EvaluatorError(f"{method} {self.base_url}{path} failed: {_describe(exc)}") from exc
         if response.status_code >= 400:
-            raise EvaluatorError(f"{method} {path} returned {response.status_code}: {_error_text(response)}")
+            raise EvaluatorError(
+                f"{method} {path} returned {response.status_code}: {_error_text(response)}",
+                retryable=response.status_code >= 500,
+            )
         return response
 
     def _json(self, method: str, path: str, **kwargs: Any) -> dict[str, Any]:
@@ -86,6 +106,11 @@ class EvaluatorClient:
         if not isinstance(data, dict):
             raise EvaluatorError(f"{method} {path}: expected a JSON object, got {type(data).__name__}")
         return data
+
+
+def _describe(exc: httpx.HTTPError) -> str:
+    """The error's text, or its type when it has none (httpx timeouts often carry no text)."""
+    return str(exc) or type(exc).__name__
 
 
 def _error_text(response: httpx.Response) -> str:

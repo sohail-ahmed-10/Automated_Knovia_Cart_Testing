@@ -7,7 +7,7 @@ import logging
 import sys
 
 from .config import REPO_ROOT, Settings, load_dotenv
-from .paths import list_datasets
+from .paths import list_datasets, rename_unprefixed_files
 from .pipeline import START_STAGES, RunOptions, run_pipeline
 from .qa import QaFormatError
 
@@ -32,6 +32,7 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--dry-run", action="store_true", help="read inputs and create the run folder; no browser, no LLM calls")
 
     sub.add_parser("list", help="list the datasets under data/datasets/")
+    sub.add_parser("rename-files", help="give files saved before the KNOVIA_CART_ prefix their prefixed name")
     return parser
 
 
@@ -51,6 +52,13 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "list":
         shops = list_datasets(settings.data_dir)
         print("\n".join(shops) if shops else f"no datasets in {settings.data_dir / 'datasets'}")
+        return 0
+
+    if args.command == "rename-files":
+        renamed = rename_unprefixed_files(settings.data_dir)
+        for old, new in renamed:
+            print(f"{old.relative_to(settings.data_dir)} -> {new.name}")
+        print(f"{len(renamed)} files renamed")
         return 0
 
     options = RunOptions(
