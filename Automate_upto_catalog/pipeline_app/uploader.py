@@ -17,6 +17,8 @@ from playwright.sync_api import TimeoutError as PWTimeout
 from playwright.sync_api import sync_playwright
 
 DEFAULT_URL = "http://localhost:5173"
+#: Page size without a window (headless): the same size for every saved screenshot.
+HEADLESS_VIEWPORT = {"width": 1280, "height": 900}
 
 
 def health(base_url):
@@ -33,8 +35,14 @@ def upload_catalog(csv_path: Path, base_url=DEFAULT_URL, headless=True, skip_inv
     result = {"ok": False, "message": "", "products": None, "screenshot": None}
 
     with sync_playwright() as p:
-        browser = p.chromium.launch(headless=headless)
-        page = browser.new_page(viewport={"width": 1280, "height": 900})
+        # A shown window starts maximized and the page fills it (no_viewport), as in the
+        # runner's chat step. A fixed 1280x900 page in a shown window was smaller than the
+        # screen and, with Windows display scaling, ran below its bottom edge.
+        browser = p.chromium.launch(headless=headless, args=[] if headless else ["--start-maximized"])
+        if headless:
+            page = browser.new_page(viewport=HEADLESS_VIEWPORT)
+        else:
+            page = browser.new_page(no_viewport=True)
         try:
             log(f"Opening {base_url}")
             page.goto(base_url, wait_until="domcontentloaded", timeout=60_000)
