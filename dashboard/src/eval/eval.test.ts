@@ -10,10 +10,12 @@ import {
   evalPhaseSteps,
   evalSecondsLeft,
   formatDuration,
+  maxProductsProblem,
   parseUrls,
   pauseSecondsLeft,
   stageSeconds,
   stagesDone,
+  turnsProblem,
 } from "./logic";
 import type { EvalProgress, Job, ShopRun, StageId, StageStatus, Turn } from "./types";
 
@@ -167,5 +169,37 @@ describe("documentTitle", () => {
     expect(documentTitle(job("done", [shop({}, "done")]), BASE)).toBe(`✓ Done · ${BASE}`);
     expect(documentTitle(job("failed", [shop({}, "failed")]), BASE)).toBe(`✗ Failed · ${BASE}`);
     expect(documentTitle(null, BASE)).toBe(BASE);
+  });
+});
+
+describe("maxProductsProblem", () => {
+  it("refuses an empty box", () => {
+    expect(maxProductsProblem("")).toBe("Enter how many products to take from each shop.");
+  });
+
+  it("refuses 0, also written as 00", () => {
+    expect(maxProductsProblem("0")).toBe("Products per shop cannot be 0.");
+    expect(maxProductsProblem("00")).toBe("Products per shop cannot be 0.");
+  });
+
+  it("accepts any positive count", () => {
+    expect(maxProductsProblem("1")).toBeNull();
+    expect(maxProductsProblem("20")).toBeNull();
+    expect(maxProductsProblem("2000")).toBeNull();
+  });
+});
+
+describe("turnsProblem", () => {
+  it("accepts an empty box, which means all questions", () => {
+    expect(turnsProblem("")).toBeNull();
+  });
+
+  it("refuses 0, also written as 00", () => {
+    expect(turnsProblem("0")).toBe("Questions to ask cannot be 0. Leave it empty to ask all questions.");
+    expect(turnsProblem("00")).toBe("Questions to ask cannot be 0. Leave it empty to ask all questions.");
+  });
+
+  it("accepts any positive count", () => {
+    expect(turnsProblem("5")).toBeNull();
   });
 });

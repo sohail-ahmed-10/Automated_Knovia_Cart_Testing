@@ -143,6 +143,21 @@ export function parseUrls(text: string): string[] {
   return [...new Set(text.split(/[\s,]+/).map((u) => u.trim()).filter(Boolean))];
 }
 
+/** Why the "Products per shop" value can't start a run, or null when it can. */
+export function maxProductsProblem(value: string): string | null {
+  if (value.trim() === "") return "Enter how many products to take from each shop.";
+  if (Number(value) === 0) return "Products per shop cannot be 0.";
+  return null;
+}
+
+/** Why the "Questions to ask" value can't start a run, or null when it can (empty = all). */
+export function turnsProblem(value: string): string | null {
+  if (value.trim() !== "" && Number(value) === 0) {
+    return "Questions to ask cannot be 0. Leave it empty to ask all questions.";
+  }
+  return null;
+}
+
 export function formatPercent(value: number): string {
   return `${(value * 100).toFixed(1)} %`;
 }
