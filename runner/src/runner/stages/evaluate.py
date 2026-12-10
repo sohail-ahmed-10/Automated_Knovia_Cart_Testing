@@ -197,10 +197,7 @@ def _write_answer_key(ctx: RunContext) -> Any:
     if len(ctx.turns) == len(ctx.all_turns):
         shutil.copyfile(ctx.dataset.qa_txt, target)
         return target
-    blocks = []
-    for n, turn in enumerate(ctx.turns, start=1):
-        answer = "\n".join(f"    {line}" if line else "" for line in turn.correct_answer.splitlines())
-        blocks.append(f"[Turn {n}]\nCustomer: {turn.customer}\n\nCorrect answer (English):\n{answer}\n")
+    blocks = [turn.render(n) for n, turn in enumerate(ctx.turns, start=1)]
     target.write_text("\n".join(blocks), encoding="utf-8")
     log.info("answer key with qa turns %s written as %s", [t.number for t in ctx.turns], target.name)
     return target
