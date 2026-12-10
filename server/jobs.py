@@ -37,7 +37,18 @@ RUNNER_STAGES = ("chat", "evaluate", "report")
 #: Files of a run folder the dashboard offers for download, by name without the prefix
 #: (the dashboard's keys); on disk each is KNOVIA_CART_<name>.
 RUN_FILES = ("evaluation_report.pdf", "evaluation.csv", "evaluation.json", "summary.md",
-             "conversation.json", "run.log")
+             "summary.json", "conversation.json", "answer_key.txt", "run.log")
+#: The run's own copy of the dataset it was tested with: data/datasets/<shop>/ is overwritten by
+#: the next scrape of the same shop, so each run keeps the files it used in <run>/dataset/.
+RUN_DATASET_DIR = "dataset"
+
+
+def _dataset_copies(dataset: str) -> dict[str, str]:
+    """Dataset label -> where its copy sits in the run folder (the dataset's own names)."""
+    p = config.FILE_PREFIX
+    return {"Catalog CSV": f"{p}{dataset}.csv", "Q&A file": f"{p}{dataset}_qa.txt",
+            "Raw scrape": f"raw/{p}products.csv", "Raw scrape (variants)": f"raw/{p}variants.csv",
+            "Upload screenshot": f"{p}upload_result.png"}
 
 
 def run_file(run_dir: Path, name: str) -> Path:
@@ -272,6 +283,7 @@ class Pipeline:
         shop.proc = None
         shop.pause = None
 
+        self._keep_dataset(shop)
         self._read_run_files(shop)
         if job.stop_requested:
             self._mark_run_stopped(shop)
@@ -288,6 +300,36 @@ class Pipeline:
 
     def _run_dir(self, shop: ShopRun) -> Path | None:
         return config.DATA / "runs" / shop.dataset / shop.run_id if shop.run_id else None
+
+    def _keep_dataset(self, shop: ShopRun) -> None:
+        """Copies the dataset files this run used into <run>/dataset/ and points the shop's
+        file links at the copies, so the run keeps them after the shop is scraped again."""
+        run_dir = self._run_dir(shop)
+        if not run_dir or not run_dir.is_dir():
+            return
+        sources = {"Catalog CSV": shop.files.get("Catalog CSV"), "Q&A file": shop.files.get("Q&A file"),
+                   "Raw scrape": shop.files.get("Raw scrape"),
+                   "Upload screenshot": shop.files.get("Upload screenshot")}
+        if sources["Raw scrape"]:
+            variants = f"{config.FILE_PREFIX}variants.csv"
+            sources["Raw scrape (variants)"] = (Path(sources["Raw scrape"]).parent / variants).as_posix()
+        target = run_dir / RUN_DATASET_DIR
+        kept = []
+        for label, copy_name in _dataset_copies(shop.dataset).items():
+            src = config.DATA / sources[label] if sources.get(label) else None
+            if not src or not src.is_file():
+                continue
+            dst = target / copy_name
+            try:
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src, dst)
+            except OSError as exc:
+                shop.add_log("report", f"could not keep a copy of {src.name} in the run folder: {exc}", "error")
+                continue
+            shop.files[label] = _rel(dst)
+            kept.append(copy_name)
+        if kept:
+            shop.add_log("report", f"kept the dataset in {_rel(target)}: {', '.join(kept)}")
 
     def _read_run_files(self, shop: ShopRun) -> None:
         """After the runner: stage states and turns from run.json, verdicts from summary.json."""
@@ -542,6 +584,17 @@ def delete_run(dataset: str, run_id: str, job: Job | None) -> Path:
     return run_dir
 
 
+def run_files(run_dir: Path) -> dict[str, str]:
+    """Label -> path under data/ of every downloadable file of one run folder: the runner's
+    files by their names, the kept dataset copies by their dataset labels."""
+    files = {n: _rel(run_file(run_dir, n)) for n in RUN_FILES if run_file(run_dir, n).is_file()}
+    kept = run_dir / RUN_DATASET_DIR
+    for label, copy_name in _dataset_copies(run_dir.parent.name).items():
+        if (kept / copy_name).is_file():
+            files[label] = _rel(kept / copy_name)
+    return files
+
+
 def list_runs(limit: int = 100) -> list[dict[str, Any]]:
     """Every runner run under data/runs/, newest first, with its result when evaluated."""
     rows = []
@@ -564,7 +617,7 @@ def list_runs(limit: int = 100) -> list[dict[str, Any]]:
             "dataset": run_dir.parent.name, "run_id": run_dir.name, "status": record.get("status"),
             "started_at": record.get("started_at"), "error": record.get("error"),
             "turns": len(record.get("turns", [])), "evaluation": evaluation,
-            "files": {n: _rel(run_file(run_dir, n)) for n in RUN_FILES if run_file(run_dir, n).is_file()},
+            "files": run_files(run_dir),
         })
     rows.sort(key=lambda r: r["started_at"] or "", reverse=True)
     return rows[:limit]
