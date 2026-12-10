@@ -40,6 +40,56 @@ def test_format_errors_name_the_problem(text, message):
         parse_qa(text)
 
 
+WITH_BLOCK = """[Turn 1]
+Customer: Do you have a small New Year matcha box?
+
+Correct answer (English):
+   Yes, the Shokei 20 g box is in stock.
+
+   Would you like to add it to your cart?
+
+Expected products (any):
+- 8215487742138 | SH0006 | 【12月1日発売】新春特別抹茶 祥慶(しょうけい)20g箱
+- 42 | - | Plain name
+
+[Turn 2]
+Customer: Thanks!
+
+Correct answer (English):
+   You're welcome!
+"""
+
+
+def test_expected_products_block_is_kept_apart_from_the_answer():
+    t1, t2 = parse_qa(WITH_BLOCK)
+    assert t1.correct_answer == "Yes, the Shokei 20 g box is in stock.\n\nWould you like to add it to your cart?"
+    assert t1.expected_mode == "any"
+    assert [(p.id, p.code, p.name) for p in t1.expected_products] == [
+        ("8215487742138", "SH0006", "【12月1日発売】新春特別抹茶 祥慶(しょうけい)20g箱"),
+        ("42", "-", "Plain name"),
+    ]
+    assert t2.expected_mode is None and t2.expected_products == ()
+
+
+def test_render_round_trips_with_the_block():
+    turns = parse_qa(WITH_BLOCK)
+    assert parse_qa("\n".join(t.render() for t in turns)) == turns
+    assert turns[0].render(5).startswith("[Turn 5]\n")
+
+
+@pytest.mark.parametrize(
+    ("block", "message"),
+    [
+        ("Expected products (any):\n- 42 Plain name\n", "must be '- <id> | <code or -> | <name>'"),
+        ("Expected products (all):\n\n", "empty 'Expected products' block"),
+    ],
+)
+def test_bad_expected_products_block(block, message):
+    text = "[Turn 1]\nCustomer: a\n\nCorrect answer (English):\n    b\n\n" + block
+    with pytest.raises(QaFormatError, match=re.escape(message)):
+        parse_qa(text)
+
+
 def test_missing_file():
     with pytest.raises(FileNotFoundError):
         read_qa(FIXTURE.with_name("nope.txt"))

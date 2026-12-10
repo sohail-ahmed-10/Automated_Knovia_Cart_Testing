@@ -12,6 +12,10 @@ Correct answer (English):
 
    Would you like to hear more about either of them?
 
+Expected products (any):
+- 7001002 | Morning Sencha 100g
+- 7001005 | Toasted Rice Genmaicha 200g
+
 [Turn 3]
 Customer: Is the ceremonial matcha in stock?
 
@@ -19,6 +23,10 @@ Correct answer (English):
    Ceremonial Matcha is in our catalog, but it's currently out of stock. A similar option that's available is Everyday Matcha.
 
    Would you like to take a look at that one instead?
+
+Expected products (any):
+- 7001011 | Ceremonial Matcha 30g
+- 7001012 | Everyday Matcha 40g
 
 [Turn 4]
 Customer: How much is the genmaicha?
@@ -28,6 +36,9 @@ Correct answer (English):
 
    Shall I add it to your cart?
 
+Expected products (all):
+- 7001005 | Toasted Rice Genmaicha 200g
+
 [Turn 5]
 Customer: Can you gift-wrap it?
 
@@ -35,6 +46,9 @@ Correct answer (English):
    I don't have that information in the store catalog.
 
    Would you like to know more about the tea itself?
+
+Expected products (all):
+- 7001005 | Toasted Rice Genmaicha 200g
 
 [Turn 6]
 Customer: OK, I'll take the sencha and the genmaicha. What's the total?
@@ -46,3 +60,7 @@ Correct answer (English):
    - Morning Sencha 100g x 1: 1,800 JPY
    - Toasted Rice Genmaicha 200g x 1: 1,200 JPY
    Subtotal: 3,000 JPY (tax, discounts and shipping not included)
+
+Expected products (all):
+- 7001002 | Morning Sencha 100g
+- 7001005 | Toasted Rice Genmaicha 200g

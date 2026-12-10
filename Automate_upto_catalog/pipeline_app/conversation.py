@@ -18,6 +18,18 @@ conversation.json exports, December 2026), so the evaluator compares like with l
 
 Customers talk like real shoppers: no product codes, no long catalog titles with 【】 tags.
 
+Turns about specific products end with an "Expected products" block (after the answer, at the
+start of the line), so the evaluator can compare them with the product cards the assistant
+returned (the conversation export's metadata.products):
+
+  Expected products (any):
+  - 8215487742138 | SH0006 | 【12月1日発売】新春特別抹茶 祥慶(しょうけい)20g箱
+
+Each line is "- <id> | <product_code or -> | <exact catalog name>". <id> is the catalog's
+required id column (= the export's product_id) and is what gets matched; the code and name are
+for people. "all": every listed product should be returned (the customer named them); "any":
+at least one (open recommendations, where other good picks are fine too).
+
 Two generators:
   * Gemini (used when GEMINI_API_KEY is set in .env; the free tier is enough).
   * Offline templates (always available): a random shopper scenario and a random mix of
@@ -50,6 +62,7 @@ CART_NOTE = "(tax, discounts and shipping not included)"
 
 @dataclass(eq=False)
 class Product:
+    id: str
     code: str
     name: str
     category: str
@@ -141,7 +154,7 @@ def load_catalog(csv_path: Path):
                 k, v = line.split(": ", 1)
                 facts[k.strip()] = v.strip()
         products.append(Product(
-            code=r["product_code"], name=r["product_name"], category=r["category"] or "Other",
+            id=(r.get("id") or "").strip(), code=(r.get("product_code") or "").strip(), name=r["product_name"], category=r["category"] or "Other",
             price=int(float(r["price"] or 0)), stock=int(float(r["stock"] or 0)),
             description=r.get("description") or "",
             search_words=[w for w in (r.get("search_word") or "").split("|") if w],
@@ -192,6 +205,16 @@ def totals_block(items):
     return "\n".join(lines)
 
 
+def expected_line(p):
+    """One line of an Expected products block: - <id> | <code or -> | <exact catalog name>."""
+    return f"- {p.id} | {p.code or '-'} | {unicodedata.normalize('NFKC', p.name)}"
+
+
+def expected_block(mode, ps):
+    ps = [p for p in dict.fromkeys(ps) if p.id]
+    return [f"Expected products ({mode}):"] + [expected_line(p) for p in ps] if ps else []
+
+
 # ------------------------------------------------------------------ offline generator
 
 class TemplateConversation:
@@ -225,6 +248,7 @@ class TemplateConversation:
         self.focus = rng.choice(sorted(self.cats, key=lambda c: -len(self.cats[c]))[:6])
         self.mentioned = []        # products shown to the customer, for later turns
         self.used = set()
+        self.expected = None       # (mode, products) for the turn being built
         self.theme, self.for_whom = rng.choice(self.THEMES)
 
     # -- helpers
@@ -240,6 +264,11 @@ class TemplateConversation:
 
     def say(self, *options):
         return self.rng.choice(options)
+
+    def expect(self, mode, ps):
+        """The products this turn should return: "all" when the customer named them, "any"
+        for open recommendations."""
+        self.expected = (mode, list(ps))
 
     @staticmethod
     def reply(text, follow_up=None):
@@ -268,6 +297,7 @@ class TemplateConversation:
         q = self.say(f"I think {self.focus} would be nice. What do you recommend?",
                      f"Let's look at {self.focus}. Any good picks?",
                      f"Could you show me some {self.focus}?")
+        self.expect("any", ps)
         return q, self.reply(f"{self.focus} would be a great choice for {self.for_whom}! "
                              f"A few I'd recommend are {self.show(ps)}.",
                              "Would you like to hear more about one of them, or shall I keep to a budget?")
@@ -284,6 +314,7 @@ class TemplateConversation:
         q = self.say(f"Those are more than I wanted to spend. Anything under {limit:,} yen?",
                      f"My budget is about {limit:,} yen. What fits?",
                      f"Is there anything cheaper, say {limit:,} yen or less?")
+        self.expect("any", ps)
         return q, self.reply(f"Yes, within {jpy(limit)} I'd suggest {self.show(ps)}.",
                              "Would you like to take a closer look at either of them?")
 
@@ -293,6 +324,7 @@ class TemplateConversation:
         self.mentioned.append(p)
         q = self.say(f"What's the most special {self.focus} you have?",
                      "And if money were no object, which one would you pick?")
+        self.expect("all", [p])
         return q, self.reply(f"Our most premium {self.focus} is {p.short}, a lovely choice for a special occasion.",
                              "Would you like to hear more about it?")
 
@@ -302,6 +334,7 @@ class TemplateConversation:
         q = self.say(f"Can you tell me more about {p.short}?", f"What's {p.short} like?",
                      f"I'm curious about {p.short}. What is it exactly?")
         about = p.english_blurb()
+        self.expect("all", [p])
         a = f"{p.short} is one of our {p.category} items" + (f" ({size})" if size else "") + "."
         if about:
             a += f" {about}"
@@ -320,6 +353,7 @@ class TemplateConversation:
         self.mentioned.append(alt)
         q = self.say(f"Is {p.short} available? Someone recommended it.",
                      f"Do you still have {p.short}?", f"Can I order {p.short} today?")
+        self.expect("any", [p, alt])
         return q, self.reply(f"{p.short} is in our catalog, but it's currently out of stock. "
                              f"A similar {p.category} that's available is {alt.short}.",
                              "Would you like to take a look at that one instead?")
@@ -329,6 +363,7 @@ class TemplateConversation:
             return None
         p = self.rng.choice(self.mentioned)
         q = self.say(f"Is {p.short} in stock right now?", f"Just checking, can I still buy {p.short}?")
+        self.expect("all", [p])
         return q, self.reply(f"Yes, {p.short} is currently in stock and available to order.",
                              "Would you like to add it to your cart?")
 
@@ -337,6 +372,7 @@ class TemplateConversation:
         q = self.say(f"How much is {p.short}?", f"What does {p.short} cost?",
                      f"Sorry, what was the price of {p.short} again?")
         stock = "and it's in stock" if p.in_stock else "but it's currently out of stock"
+        self.expect("all", [p])
         return q, self.reply(f"{p.short} is {jpy(p.price)}, {stock}.",
                              "Shall I add it to your cart?" if p.in_stock else None)
 
@@ -349,6 +385,7 @@ class TemplateConversation:
         self.mentioned += [x for x in (a, b) if x not in self.mentioned]
         q = self.say(f"How does {a.short} compare with {b.short}?",
                      f"I'm torn between {a.short} and {b.short}. What's the difference?")
+        self.expect("all", [a, b])
         if a.price == b.price:
             ans = f"{a.short} and {b.short} are the same price, so it comes down to taste."
         else:
@@ -367,6 +404,7 @@ class TemplateConversation:
         self.mentioned.append(p)
         q = self.say("Do you have any sets so I can try a few things at once?",
                      "Is there a bundle or assortment I could get instead?")
+        self.expect("any", [p])
         return q, self.reply(f"Yes, {p.short} is a set with several items in one, a nice way to try a few at once.",
                              "Would you like to hear what's included?")
 
@@ -375,6 +413,7 @@ class TemplateConversation:
             return None
         p = self.rng.choice(self.mentioned)
         q = self.say(f"Can {p.short} be gift-wrapped?", f"If I buy {p.short} as a present, can you wrap it?")
+        self.expect("all", [p])
         if p.giftable:
             return q, self.reply(f"Yes, {p.short} can be gift-wrapped, so it works nicely as a present.",
                                  "Would you like to add it to your cart?")
@@ -391,6 +430,7 @@ class TemplateConversation:
             return None
         ps = self.pick(sale, 2)
         q = self.say("Are there any deals at the moment?", "Anything on sale right now?")
+        self.expect("any", ps)
         return q, self.reply(f"Yes, {self.show(ps)} {'is' if len(ps) == 1 else 'are'} on sale right now.",
                              "Would you like to take a closer look?")
 
@@ -407,6 +447,7 @@ class TemplateConversation:
         ps = self.pick(counts[w], 2)
         q = self.say(f"I'm looking for something {w}. Do you have anything like that?",
                      f"Do you have anything with {w}?")
+        self.expect("any", ps)
         return q, self.reply(f"Yes, {self.show(ps)} would fit that nicely.",
                              "Would you like to hear more about either of them?")
 
@@ -425,6 +466,7 @@ class TemplateConversation:
         self.used.add(p.code)
         self.mentioned.append(p)
         q = self.say(f"Does {p.short} come in different options?", f"What choices are there for {p.short}?")
+        self.expect("all", [p])
         shown = ", ".join(vals[:5]) + (" and more" if len(vals) > 5 else "")
         return q, self.reply(f"Yes, {p.short} comes in several options, including {shown}.",
                              "Which one would you like?")
@@ -451,6 +493,7 @@ class TemplateConversation:
         q = self.say(f"My partner isn't into {self.focus}. They like {c}. Ideas?",
                      f"I also need something from {c} for a friend.",
                      f"Could you suggest a couple of {c} options as well?")
+        self.expect("any", ps)
         return q, self.reply(f"Of course! For someone who likes {c}, {self.show(ps)} would be lovely choices.",
                              "Would you like to hear more about one of them?")
 
@@ -460,6 +503,7 @@ class TemplateConversation:
         self.mentioned.append(p)
         q = self.say("What's the cheapest thing you have in stock?",
                      "Do you have a small add-on item, something inexpensive?")
+        self.expect("all", [p])
         return q, self.reply(f"Our most affordable item in stock is {p.short} at {jpy(p.price)}.",
                              "Would you like to add it to your order?")
 
@@ -470,6 +514,7 @@ class TemplateConversation:
         picks = self.rng.sample(pool, min(3, len(pool)))
         q = self.say(f"OK, I'll take {names(picks)}. What's my total?",
                      f"Please add {names(picks)} to my cart. How much is that altogether?")
+        self.expect("all", picks)
         return q, f"{CART_INTRO}\n\n{totals_block([(p, 1) for p in picks])}"
 
     def closing(self):
@@ -483,29 +528,38 @@ class TemplateConversation:
               "variants", "price_range", "second_person", "cheapest", "detail", "second_person",
               "compare"]
 
+    def run(self, intent):
+        """(question, answer, (mode, products) or None) from one intent, or None."""
+        self.expected = None
+        t = intent()
+        return (*t, self.expected) if t else None
+
     def build(self, n_turns):
-        turns = [self.greeting(), self.browse_focus()]
+        turns = [self.run(self.greeting), self.run(self.browse_focus)]
         middle = self.MIDDLE[:]
         self.rng.shuffle(middle)
         for name in middle:
             if len(turns) >= n_turns - 2:
                 break
-            t = getattr(self, name)()
+            t = self.run(getattr(self, name))
             if t and t[0] not in [x[0] for x in turns]:
                 turns.append(t)
-        turns.append(self.cart_total() or self.detail())
-        turns.append(self.closing())
+        turns.append(self.run(self.cart_total) or self.run(self.detail))
+        turns.append(self.run(self.closing))
         return turns
 
 
 def render(turns):
     """The dataset hand-over Q&A format: the file starts at [Turn 1] (the runner rejects
-    any text before it), one single-line Customer: per turn, indented answer block."""
+    any text before it), one single-line Customer: per turn, indented answer block, then an
+    optional Expected products block. turns: (question, answer[, (mode, products) or None])."""
     out = []
-    for i, (q, a) in enumerate(turns, 1):
+    for i, (q, a, *rest) in enumerate(turns, 1):
         out += [f"[Turn {i}]", f"Customer: {q}", "", "Correct answer (English):"]
         out += [f"   {l}" if l.strip() else "" for l in a.split("\n")]
         out.append("")
+        if rest and rest[0] and (block := expected_block(*rest[0])):
+            out += block + [""]
     return "\n".join(out)
 
 
@@ -549,7 +603,12 @@ How the assistant answers (copy this closely; it is how the real assistant repli
   - <exact catalog name> x 1: 3,990 JPY
   - <exact catalog name> x 2: 5,940 JPY
   Subtotal: 9,930 JPY {CART_NOTE}
-- Greetings and small talk: no products; ask what they are looking for. Thanks at the end: a short, warm goodbye."""
+- Greetings and small talk: no products; ask what they are looking for. Thanks at the end: a short, warm goodbye.
+
+Expected products (for the evaluator, never shown to the customer):
+- After the answer of every turn that is about specific products, add a blank line, then a line "Expected products (all):" or "Expected products (any):" at the start of the line (not indented), then one line per product: "- <id> | <exact catalog name>", with the id and name copied from the catalog's id and name columns.
+- "all" when the customer named the products (a detail, price, stock or gift question about one product, a comparison, the cart); "any" for open recommendations (a budget, a theme, an occasion), listing the products the answer suggests.
+- Turns about no specific product (greetings, categories, store policies, thanks) have no block. Products whose id is empty in the catalog are not listed."""
 
 
 def build_prompt(products, store, example_text, n):
@@ -557,10 +616,10 @@ def build_prompt(products, store, example_text, n):
     for p in distinct(products):
         facts = "; ".join(f"{k}: {v}" for k, v in p.facts.items())[:160]
         catalog_lines.append("\t".join([
-            unicodedata.normalize("NFKC", p.name), p.short, p.category, str(p.price),
+            p.id, unicodedata.normalize("NFKC", p.name), p.short, p.category, str(p.price),
             "in stock" if p.in_stock else "OUT OF STOCK", "giftable" if p.giftable else "",
             facts, p.blurb(220).replace("\t", " ")]))
-    catalog = ("name\tshort_name\tcategory\tprice_jpy\tstock\tgift\tfacts\tdescription\n"
+    catalog = ("id\tname\tshort_name\tcategory\tprice_jpy\tstock\tgift\tfacts\tdescription\n"
                + "\n".join(catalog_lines))
 
     system = (
@@ -584,7 +643,7 @@ def build_prompt(products, store, example_text, n):
 
 Write a new test conversation for the {store} catalog with exactly {n} turns.
 
-Copy the layout of the format example exactly: the output starts with "[Turn 1]" with nothing before it, turns are numbered from 1 with no gaps, and each turn has exactly one single-line "Customer:" line, then a "Correct answer (English):" line, then the answer indented by 3 spaces (blank lines between its paragraphs are fine). The format example's shop and products are invented: use only products from the catalog above.
+Copy the layout of the format example exactly: the output starts with "[Turn 1]" with nothing before it, turns are numbered from 1 with no gaps, and each turn has exactly one single-line "Customer:" line, then a "Correct answer (English):" line, then the answer indented by 3 spaces (blank lines between its paragraphs are fine), then the Expected products block where the style says so. The format example's shop and products are invented: use only products from the catalog above.
 
 Do not reuse the example's scenario or its questions. Invent a different shopper and occasion that suits this store, and vary the kinds of question: recommendations for a person or occasion, a budget, details about one product, comparing two products, an out-of-stock product with an alternative, a stock check, options or sizes, a price question, something the catalog can't answer, follow-ups that refer back to earlier turns ("the second one"), a change of mind, and a cart with its total near the end. Include at least one out-of-stock product if the catalog has any. Work out every total carefully.
 
@@ -634,7 +693,7 @@ def generate_with_gemini(products, store, example_text, api_key, model, log=prin
     n = rng.randint(MIN_TURNS, MAX_TURNS)
     system, prompt = build_prompt(products, store, example_text, n)
 
-    text = clean_output(call_gemini(system, prompt, api_key, model, log), model)
+    text = canonical_blocks(clean_output(call_gemini(system, prompt, api_key, model, log), model), products)
     issues = validate(text, products)
     if issues:
         # one repair round: tell the model exactly what the checker found
@@ -643,14 +702,34 @@ def generate_with_gemini(products, store, example_text, api_key, model, log=prin
                + "\n- ".join(issues[:25])
                + "\n\nRewrite the whole conversation with every error fixed.\n\n<draft>\n"
                + text + "\n</draft>")
-        text = clean_output(call_gemini(system, fix, api_key, model, log), model)
+        text = canonical_blocks(clean_output(call_gemini(system, fix, api_key, model, log), model), products)
     return text, len(re.findall(r"^\[Turn \d+\]", text, re.M))
+
+
+def canonical_blocks(text, products):
+    """Rewrites each Expected products line whose id is in the catalog as
+    "- <id> | <code or -> | <exact catalog name>"; other lines stay, so validate() names them."""
+    out, in_block = [], False
+    for line in text.split("\n"):
+        if _EXPECTED_RE.match(line):
+            in_block = True
+        elif in_block and (m := _EXPECTED_ITEM_RE.match(line)):
+            match = [p for p in products if p.id == m.group(1) and _expected_name_ok(p, m.group(2), m.group(3))]
+            if match:
+                line = expected_line(match[0])
+        elif line.strip():
+            in_block = False
+        out.append(line)
+    return "\n".join(out)
 
 
 # ------------------------------------------------------------------ validation
 
 _TURN_RE = re.compile(r"^\[Turn (\d+)\]\s*$")
 _ANSWER_RE = re.compile(r"^Correct answer(?: \([^)]*\))?:\s*$")
+_EXPECTED_RE = re.compile(r"^Expected products \((all|any)\):\s*$")
+#: "- <id> | <code> | <name>" (what we write) or "- <id> | <name>" (what the model writes)
+_EXPECTED_ITEM_RE = re.compile(r"^-\s*([^|\s]+)\s*(?:\|\s*([^|]*?)\s*)?\|\s*(.+?)\s*$")
 _CODE_RE = re.compile(r"\b[A-Z]{2}\d{4}\b")
 _PRICE_RE = re.compile(r"¥\s?(\d[\d,]*)|(\d[\d,]*)\s*(?:JPY|円|yen)\b", re.I)
 _TOTAL_LINE_RE = re.compile(r"^-\s*(.+?)\s+x\s*(\d+)\s*:\s*([\d,]+)\s*JPY\s*$")
@@ -660,6 +739,7 @@ _SUBTOTAL_RE = re.compile(r"^Subtotal:\s*([\d,]+)\s*JPY\b")
 def format_errors(text):
     """The same rules as the runner's Q&A reader (runner/src/runner/qa.py on main)."""
     errors, number, customer, answer, count = [], None, None, None, 0
+    block = None        # lines of the Expected products block, once it has started
 
     def finish():
         if number is None:
@@ -668,13 +748,15 @@ def format_errors(text):
             errors.append(f"[Turn {number}] has no 'Customer:' line")
         if answer is None or not "\n".join(answer).strip():
             errors.append(f"[Turn {number}] has no correct answer")
+        if block is not None and not block:
+            errors.append(f"[Turn {number}] has an empty 'Expected products' block")
 
     for i, line in enumerate(text.replace("\r\n", "\n").split("\n"), start=1):
         m = _TURN_RE.match(line)
         if m:
             finish()
             count += 1
-            number, customer, answer = int(m.group(1)), None, None
+            number, customer, answer, block = int(m.group(1)), None, None, None
             if number != count:
                 errors.append(f"line {i}: expected [Turn {count}], found [Turn {number}]")
             continue
@@ -682,7 +764,15 @@ def format_errors(text):
             if line.strip():
                 errors.append(f"line {i}: text before the first [Turn 1]")
             continue
-        if answer is not None:
+        if block is not None:
+            if line.strip() and not re.match(r"^-\s*[^|\s]+\s*\|\s*[^|]*?\s*\|\s*\S", line):
+                errors.append(f"line {i}: [Turn {number}] expected product line must be "
+                              f"'- <id> | <code or -> | <name>': {line.strip()[:60]!r}")
+            elif line.strip():
+                block.append(line)
+        elif answer is not None and _EXPECTED_RE.match(line):
+            block = []
+        elif answer is not None:
             answer.append(line)
         elif line.startswith("Customer:"):
             if customer is not None:
@@ -708,10 +798,33 @@ def split_turns(text):
         customer = re.search(r"^Customer:(.*)$", block, re.M)
         answer = re.split(r"^Correct answer(?: \([^)]*\))?:\s*$", block, maxsplit=1, flags=re.M)
         lines = answer[1].split("\n") if len(answer) == 2 else []
+        lines = lines[:next((i for i, l in enumerate(lines) if _EXPECTED_RE.match(l)), len(lines))]
         indent = min((len(l) - len(l.lstrip(" ")) for l in lines if l.strip()), default=0)
         turns.append((int(m.group(1)), customer.group(1).strip() if customer else "",
                       "\n".join(l[indent:] for l in lines).strip()))
     return turns
+
+
+def expected_blocks(text):
+    """{turn number: (mode, [(id, code or None, name)])} for the turns with a block."""
+    blocks, number, current = {}, None, None
+    for line in text.replace("\r\n", "\n").split("\n"):
+        if m := _TURN_RE.match(line):
+            number, current = int(m.group(1)), None
+        elif number is not None and (m := _EXPECTED_RE.match(line)):
+            current = blocks[number] = (m.group(1), [])
+        elif current is not None and (m := _EXPECTED_ITEM_RE.match(line)):
+            current[1].append((m.group(1), m.group(2), m.group(3)))
+        elif line.strip():
+            current = None
+    return blocks
+
+
+def _expected_name_ok(p, code, name):
+    """The line's name (and code, when given) belong to the product with that id."""
+    if code not in (None, "", "-") and code != p.code:
+        return False
+    return _norm(name) in (_norm(p.name), _norm(p.short))
 
 
 def _amount(s):
@@ -787,6 +900,20 @@ def validate(text, products):
             issues.append(f"turn {n}: answer is {words} words: keep it short like the assistant (about 15–60)")
         if any(re.search(p, l, re.I) for l in answer.split("\n") for p in LEAK_PHRASES):
             issues.append(f"turn {n}: draft or self-correction text left in the answer")
+    by_id = {}
+    for p in products:
+        if p.id:
+            by_id.setdefault(p.id, []).append(p)
+    blocks = expected_blocks(text)
+    for n, (mode, items) in blocks.items():
+        for pid, code, name in items:
+            if pid not in by_id:
+                issues.append(f"turn {n}: Expected products id {pid} is not in the catalog's id column")
+            elif not any(_expected_name_ok(p, code, name) for p in by_id[pid]):
+                issues.append(f"turn {n}: Expected products id {pid} is {by_id[pid][0].name[:40]!r} in the catalog, "
+                              f"not {name[:40]!r} (copy the id and the exact name from the same catalog row)")
+    if by_id and not blocks:
+        issues.append("no turn has an 'Expected products' block (add one to every turn about specific products)")
     turns = len(re.findall(r"^\[Turn \d+\]", text, re.M))
     if not MIN_TURNS <= turns <= MAX_TURNS:
         issues.append(f"{turns} turns (expected {MIN_TURNS}-{MAX_TURNS})")
