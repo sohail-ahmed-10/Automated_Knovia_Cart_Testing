@@ -19,7 +19,7 @@ CATALOG = {"model": "test-model", "model_ready": True, "catalog_active": True, "
 def settings(tmp_path):
     shop = tmp_path / "datasets" / "demo-shop"
     shop.mkdir(parents=True)
-    shutil.copy(FIXTURE, shop / "demo-shop_qa.txt")
+    shutil.copy(FIXTURE, shop / "KNOVIA_CART_demo-shop_qa.txt")
     # Unreachable URLs: a test must never reach a real chat app (or spend LLM calls).
     return replace(Settings(), data_dir=tmp_path, chat_ui_url="http://127.0.0.1:9", api_url="http://127.0.0.1:9")
 
@@ -33,7 +33,7 @@ def test_dry_run_from_chat_records_the_plan(settings, catalog_ok):
     result = run_pipeline(RunOptions("demo-shop", start_from="chat", turns="2-3", dry_run=True), settings)
 
     assert result.ok
-    rec = load_run(result.run_dir / "run.json")
+    rec = load_run(result.run_dir / "KNOVIA_CART_run.json")
     assert rec.status == "dry_run"
     assert {k: v.status for k, v in rec.stages.items()} == {
         "scrape": "missing",  # no demo-shop.csv in the fixture shop
@@ -45,24 +45,24 @@ def test_dry_run_from_chat_records_the_plan(settings, catalog_ok):
     }
     assert [t.number for t in rec.turns] == [2, 3]
     assert rec.context["active_catalog"]["total_products"] == 3
-    assert (result.run_dir / "run.log").read_text(encoding="utf-8").count("turn ") >= 2
+    assert (result.run_dir / "KNOVIA_CART_run.log").read_text(encoding="utf-8").count("turn ") >= 2
 
 
 def test_dataset_files_are_named_after_the_dataset(settings, catalog_ok):
     shop = settings.data_dir / "datasets" / "demo-shop"
-    (shop / "demo-shop.csv").write_text("handle,title\n", encoding="utf-8")
+    (shop / "KNOVIA_CART_demo-shop.csv").write_text("handle,title\n", encoding="utf-8")
 
     result = run_pipeline(RunOptions("demo-shop", dry_run=True), settings)
 
-    rec = load_run(result.run_dir / "run.json")
+    rec = load_run(result.run_dir / "KNOVIA_CART_run.json")
     assert rec.stages["scrape"].status == "ready"
-    assert rec.stages["scrape"].note == "demo-shop.csv"
-    assert "demo-shop_qa.txt" in rec.stages["qa"].note
+    assert rec.stages["scrape"].note == "KNOVIA_CART_demo-shop.csv"
+    assert "KNOVIA_CART_demo-shop_qa.txt" in rec.stages["qa"].note
 
 
 def test_the_old_qa_txt_name_is_not_read(settings):
     shop = settings.data_dir / "datasets" / "demo-shop"
-    (shop / "demo-shop_qa.txt").rename(shop / "qa.txt")
+    (shop / "KNOVIA_CART_demo-shop_qa.txt").rename(shop / "qa.txt")
 
     with pytest.raises(FileNotFoundError, match="demo-shop_qa.txt"):
         run_pipeline(RunOptions("demo-shop", dry_run=True), settings)
@@ -84,7 +84,7 @@ def test_an_unbuilt_stage_is_skipped_and_the_run_completes(settings, catalog_ok,
     result = run_pipeline(RunOptions("demo-shop", start_from="chat"), settings)
 
     assert result.ok and "skipped: report" in result.message
-    rec = load_run(result.run_dir / "run.json")
+    rec = load_run(result.run_dir / "KNOVIA_CART_run.json")
     assert rec.status == "completed"
     assert rec.stages["report"].status == "skipped"
     assert "not built yet" in rec.stages["report"].note
@@ -100,7 +100,7 @@ def test_a_failed_stage_stops_the_run(settings, catalog_ok, monkeypatch):
     monkeypatch.setitem(pipeline.STAGE_FUNCTIONS, "chat", broken)
     result = run_pipeline(RunOptions("demo-shop", start_from="chat"), settings)
 
-    rec = load_run(result.run_dir / "run.json")
+    rec = load_run(result.run_dir / "KNOVIA_CART_run.json")
     assert not result.ok and rec.status == "failed"
     assert rec.stages["chat"].error == "something went wrong"
     assert rec.stages["evaluate"].status == "pending"
@@ -111,7 +111,7 @@ def test_evaluate_continues_an_existing_run(settings, catalog_ok, monkeypatch):
     monkeypatch.setitem(pipeline.STAGE_FUNCTIONS, "evaluate", _done)
     monkeypatch.setitem(pipeline.STAGE_FUNCTIONS, "report", _done)
     first = run_pipeline(RunOptions("demo-shop", start_from="chat", turns="1-2"), settings)
-    (first.run_dir / "conversation.json").write_text('{"turns": []}', encoding="utf-8")
+    (first.run_dir / "KNOVIA_CART_conversation.json").write_text('{"turns": []}', encoding="utf-8")
 
     seen = {}
 
@@ -124,7 +124,7 @@ def test_evaluate_continues_an_existing_run(settings, catalog_ok, monkeypatch):
 
     assert again.ok and again.run_dir == first.run_dir
     assert seen["turns"] == [1, 2]  # the turns of the original run, not all of qa.txt
-    rec = load_run(again.run_dir / "run.json")
+    rec = load_run(again.run_dir / "KNOVIA_CART_run.json")
     assert rec.stages["evaluate"].details["evaluated"] is True
     assert rec.stages["chat"].status == "done"  # untouched
     assert rec.options["reruns"][0]["from"] == "evaluate"
@@ -148,7 +148,7 @@ def test_no_active_catalog_stops_before_chatting(settings, monkeypatch):
     result = run_pipeline(RunOptions("demo-shop", start_from="chat"), settings)
 
     assert not result.ok and "no catalog is active" in result.message
-    rec = load_run(result.run_dir / "run.json")
+    rec = load_run(result.run_dir / "KNOVIA_CART_run.json")
     assert rec.stages["chat"].status == "pending"
     assert rec.stages["load"].status == "missing"
 
@@ -170,7 +170,7 @@ def test_load_is_not_a_runner_stage(settings):
 
 def test_run_json_is_plain_json_with_a_schema_version(settings, catalog_ok):
     result = run_pipeline(RunOptions("demo-shop", start_from="chat", dry_run=True), settings)
-    data = json.loads((result.run_dir / "run.json").read_text(encoding="utf-8"))
+    data = json.loads((result.run_dir / "KNOVIA_CART_run.json").read_text(encoding="utf-8"))
     assert data["schema_version"] == 1
     assert data["shop"] == "demo-shop"
     assert not list(result.run_dir.glob("*.tmp"))
@@ -181,9 +181,43 @@ def test_two_runs_in_the_same_second_get_their_own_folders(settings, catalog_ok,
     first = run_pipeline(RunOptions("demo-shop", start_from="chat", dry_run=True), settings)
     second = run_pipeline(RunOptions("demo-shop", start_from="chat", dry_run=True), settings)
     assert (first.run_dir.name, second.run_dir.name) == ("2026-12-09_101500", "2026-12-09_101500-2")
-    assert load_run(second.run_dir / "run.json").run_id == "2026-12-09_101500-2"
+    assert load_run(second.run_dir / "KNOVIA_CART_run.json").run_id == "2026-12-09_101500-2"
 
 
 def test_bad_shop_id_is_rejected(settings):
     with pytest.raises(ValueError, match="shop id"):
         run_pipeline(RunOptions("../escape", start_from="chat", dry_run=True), settings)
+
+
+def test_files_saved_before_the_prefix_are_renamed(tmp_path):
+    from runner.paths import rename_unprefixed_files
+
+    run = tmp_path / "runs" / "demo-shop" / "2026-12-09_101500"
+    raw = tmp_path / "datasets" / "demo-shop" / "raw" / "demo-shop_com"
+    run.mkdir(parents=True)
+    raw.mkdir(parents=True)
+    for path in (run / "run.json", run / "answer_key.txt", run / "KNOVIA_CART_summary.json",
+                 raw / "products.csv", raw.parent.parent / "demo-shop.csv", raw.parent.parent / "demo-shop_qa.txt"):
+        path.write_text("x", encoding="utf-8")
+    (run / "evaluation.json").write_text("old", encoding="utf-8")
+    (run / "KNOVIA_CART_evaluation.json").write_text("new", encoding="utf-8")
+    # The run's own copy of its dataset (server: <run>/dataset/), saved before the prefix.
+    kept = run / "dataset"
+    (kept / "raw").mkdir(parents=True)
+    for path in (kept / "demo-shop.csv", kept / "demo-shop_qa.txt", kept / "upload_result.png",
+                 kept / "raw" / "products.csv", kept / "raw" / "variants.csv"):
+        path.write_text("x", encoding="utf-8")
+
+    renamed = {new.relative_to(tmp_path).as_posix() for _, new in rename_unprefixed_files(tmp_path)}
+
+    r, d = "runs/demo-shop/2026-12-09_101500", "datasets/demo-shop"
+    assert renamed == {
+        f"{r}/KNOVIA_CART_run.json", f"{r}/KNOVIA_CART_answer_key.txt",
+        f"{d}/raw/demo-shop_com/KNOVIA_CART_products.csv", f"{d}/KNOVIA_CART_demo-shop.csv",
+        f"{d}/KNOVIA_CART_demo-shop_qa.txt",
+        f"{r}/dataset/KNOVIA_CART_demo-shop.csv", f"{r}/dataset/KNOVIA_CART_demo-shop_qa.txt",
+        f"{r}/dataset/KNOVIA_CART_upload_result.png", f"{r}/dataset/raw/KNOVIA_CART_products.csv",
+        f"{r}/dataset/raw/KNOVIA_CART_variants.csv",
+    }
+    assert (run / "evaluation.json").read_text(encoding="utf-8") == "old"  # its new name is taken: left alone
+    assert rename_unprefixed_files(tmp_path) == []

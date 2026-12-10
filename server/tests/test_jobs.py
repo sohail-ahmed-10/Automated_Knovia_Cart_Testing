@@ -39,20 +39,20 @@ class FakeSteps:
         if store == self.fail_store:
             raise RuntimeError("HTTP 404: not a Shopify store")
         log(f"scraped {store}")
-        raw = self._dir(dataset) / "raw" / "products.csv"
+        raw = self._dir(dataset) / "raw" / "KNOVIA_CART_products.csv"
         raw.parent.mkdir(exist_ok=True)
         raw.write_text("id\n1\n", encoding="utf-8")
         return raw
 
     def format_dataset(self, raw, store, dataset, log):
         self.calls.append(("format", store))
-        csv = self._dir(dataset) / f"{dataset}.csv"
+        csv = self._dir(dataset) / f"KNOVIA_CART_{dataset}.csv"
         csv.write_text("id\n1\n", encoding="utf-8")
         return {"catalog_csv": csv, "products": 3, "in_stock": 3, "synthetic": {}}
 
     def write_qa(self, catalog_csv, store, dataset, log, new=False):
         self.calls.append(("qa", store))
-        qa = self._dir(dataset) / f"{dataset}_qa.txt"
+        qa = self._dir(dataset) / f"KNOVIA_CART_{dataset}_qa.txt"
         qa.write_text(QA, encoding="utf-8")
         return {"qa_txt": qa, "turns": 3, "generator": "offline", "issues": [], "kept": False}
 
@@ -95,8 +95,9 @@ def test_each_url_runs_all_stages_in_order(data):
     assert [t["status"] for t in shop.turns] == ["answered"] * 3
     assert [t["verdict"] for t in shop.turns] == ["partial", "pass", "pass"]
     assert shop.result["evaluation"]["pass"] == 2
-    assert shop.files["Catalog CSV"] == "runs/kurand/2026-12-09_120000/dataset/kurand.csv"
-    assert shop.files["evaluation_report.pdf"] == "runs/kurand/2026-12-09_120000/evaluation_report.pdf"
+    # The run's own copy of the dataset, under the dataset's prefixed name.
+    assert shop.files["Catalog CSV"] == "runs/kurand/2026-12-09_120000/dataset/KNOVIA_CART_kurand.csv"
+    assert shop.files["evaluation_report.pdf"] == "runs/kurand/2026-12-09_120000/KNOVIA_CART_evaluation_report.pdf"
     assert any(line["stage"] == "evaluate" for line in shop.log)
 
 
@@ -169,39 +170,39 @@ def test_history_lists_runs_newest_first(data):
 def test_a_run_keeps_a_copy_of_its_dataset(data):
     steps = FakeSteps(data)
     (data / "datasets" / "kurand" / "raw").mkdir(parents=True)
-    (data / "datasets" / "kurand" / "raw" / "variants.csv").write_text("sku\nA\n", encoding="utf-8")
+    (data / "datasets" / "kurand" / "raw" / "KNOVIA_CART_variants.csv").write_text("sku\nA\n", encoding="utf-8")
     shop = make(steps).start(["kurand.jp"], OPTIONS, wait=True).shops[0]
 
     kept = data / "runs" / "kurand" / "2026-12-09_120000" / "dataset"
-    assert (kept / "kurand.csv").read_text(encoding="utf-8") == "id\n1\n"
-    assert (kept / "kurand_qa.txt").read_text(encoding="utf-8") == QA
-    assert (kept / "raw" / "products.csv").is_file() and (kept / "raw" / "variants.csv").is_file()
-    assert not (kept / "upload_result.png").exists()  # the fake load step takes no screenshot
-    assert shop.files["Q&A file"] == "runs/kurand/2026-12-09_120000/dataset/kurand_qa.txt"
-    assert shop.files["Raw scrape"] == "runs/kurand/2026-12-09_120000/dataset/raw/products.csv"
+    assert (kept / "KNOVIA_CART_kurand.csv").read_text(encoding="utf-8") == "id\n1\n"
+    assert (kept / "KNOVIA_CART_kurand_qa.txt").read_text(encoding="utf-8") == QA
+    assert (kept / "raw" / "KNOVIA_CART_products.csv").is_file() and (kept / "raw" / "KNOVIA_CART_variants.csv").is_file()
+    assert not (kept / "KNOVIA_CART_upload_result.png").exists()  # the fake load step takes no screenshot
+    assert shop.files["Q&A file"] == "runs/kurand/2026-12-09_120000/dataset/KNOVIA_CART_kurand_qa.txt"
+    assert shop.files["Raw scrape"] == "runs/kurand/2026-12-09_120000/dataset/raw/KNOVIA_CART_products.csv"
     assert any("kept the dataset" in line["text"] for line in shop.log)
 
     # The next scrape of the shop overwrites data/datasets/kurand/; the run's copy stays.
-    (data / "datasets" / "kurand" / "kurand.csv").write_text("id\n2\n", encoding="utf-8")
-    assert (kept / "kurand.csv").read_text(encoding="utf-8") == "id\n1\n"
+    (data / "datasets" / "kurand" / "KNOVIA_CART_kurand.csv").write_text("id\n2\n", encoding="utf-8")
+    assert (kept / "KNOVIA_CART_kurand.csv").read_text(encoding="utf-8") == "id\n1\n"
 
 
 def test_history_offers_every_file_of_a_run(data):
     make(FakeSteps(data)).start(["kurand.jp"], OPTIONS, wait=True)
     files = jobs.list_runs()[0]["files"]
     run = "runs/kurand/2026-12-09_120000"
-    assert files["Catalog CSV"] == f"{run}/dataset/kurand.csv"
-    assert files["Q&A file"] == f"{run}/dataset/kurand_qa.txt"
-    assert files["Raw scrape"] == f"{run}/dataset/raw/products.csv"
+    assert files["Catalog CSV"] == f"{run}/dataset/KNOVIA_CART_kurand.csv"
+    assert files["Q&A file"] == f"{run}/dataset/KNOVIA_CART_kurand_qa.txt"
+    assert files["Raw scrape"] == f"{run}/dataset/raw/KNOVIA_CART_products.csv"
     assert "Upload screenshot" not in files
 
 
 def test_history_of_an_older_run_has_no_dataset_links(data):
     """Runs from before the copy have no dataset/ folder: no link to today's (newer) files."""
     run_dir = make_run_dir(data)
-    (run_dir / "answer_key.txt").write_text(QA, encoding="utf-8")
+    (run_dir / "KNOVIA_CART_answer_key.txt").write_text(QA, encoding="utf-8")
     (data / "datasets" / "kurand").mkdir(parents=True)
-    (data / "datasets" / "kurand" / "kurand.csv").write_text("id\n9\n", encoding="utf-8")
+    (data / "datasets" / "kurand" / "KNOVIA_CART_kurand.csv").write_text("id\n9\n", encoding="utf-8")
 
     files = jobs.list_runs()[0]["files"]
     assert set(files) == {"evaluation.json", "answer_key.txt"}
@@ -362,8 +363,8 @@ def test_saved_conversation_in_the_chat_stage_is_not_evaluator_progress(tmp_path
 def make_run_dir(data, dataset="kurand", run_id="2026-12-09_151413", status="completed"):
     run_dir = data / "runs" / dataset / run_id
     run_dir.mkdir(parents=True)
-    (run_dir / "run.json").write_text(json.dumps({"status": status, "turns": []}), encoding="utf-8")
-    (run_dir / "evaluation.json").write_text("{}", encoding="utf-8")
+    (run_dir / "KNOVIA_CART_run.json").write_text(json.dumps({"status": status, "turns": []}), encoding="utf-8")
+    (run_dir / "KNOVIA_CART_evaluation.json").write_text("{}", encoding="utf-8")
     return run_dir
 
 
@@ -414,7 +415,7 @@ def test_a_refused_move_leaves_the_run_whole(data, monkeypatch):
     monkeypatch.setattr(jobs.Path, "rename", busy)
     with pytest.raises(jobs.RunBusy, match="open in another program"):
         jobs.delete_run("kurand", run_dir.name, None)
-    assert (run_dir / "run.json").is_file() and (run_dir / "evaluation.json").is_file()
+    assert (run_dir / "KNOVIA_CART_run.json").is_file() and (run_dir / "KNOVIA_CART_evaluation.json").is_file()
 
 
 def test_delete_route(data, monkeypatch):

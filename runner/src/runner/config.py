@@ -41,6 +41,12 @@ class Settings:
     eval_timeout_s: float = 1200.0
     #: How often to ask the evaluator for progress.
     eval_poll_s: float = 5.0
+    #: Longest wait for a connection to the evaluator to open (a live one takes milliseconds).
+    eval_connect_timeout_s: float = 5.0
+    #: How long to keep retrying an evaluator call that fails on the network or with a 5xx,
+    #: waiting a little longer between tries (2, 4, 8, 16, then every 30 s). Progress
+    #: checks keep retrying until KC_EVAL_TIMEOUT_S instead, as the evaluator works on.
+    eval_retry_window_s: float = 120.0
 
     @classmethod
     def from_env(cls) -> Settings:
@@ -56,6 +62,8 @@ class Settings:
             rate_limit_cooldown_s=_float("KC_RATE_LIMIT_COOLDOWN_S", cls.rate_limit_cooldown_s),
             eval_timeout_s=_float("KC_EVAL_TIMEOUT_S", cls.eval_timeout_s),
             eval_poll_s=_float("KC_EVAL_POLL_S", cls.eval_poll_s),
+            eval_connect_timeout_s=_float("KC_EVAL_CONNECT_TIMEOUT_S", cls.eval_connect_timeout_s),
+            eval_retry_window_s=_float("KC_EVAL_RETRY_WINDOW_S", cls.eval_retry_window_s),
         )
 
 
