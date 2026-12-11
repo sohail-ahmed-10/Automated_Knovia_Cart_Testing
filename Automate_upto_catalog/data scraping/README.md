@@ -16,10 +16,10 @@ python scrape_shopify.py --store kanademono.design --max 150
 ```
 
 Output goes to `data/<store>/`:
-- `products.csv`: one row per product (load this into the chatbot)
-- `variants.csv`: one row per size, volume or color, with price and stock
+- `KNOVIA_CART_products.csv`: one row per product (load this into the chatbot)
+- `KNOVIA_CART_variants.csv`: one row per size, volume or color, with price and stock
 
-### products.csv columns
+### KNOVIA_CART_products.csv columns
 store, product_id, handle, title, vendor, product_type, tags,
 price_min_jpy, price_max_jpy, compare_at_price_jpy, on_sale, available,
 variant_count, options, description, url, image_url, published_at, updated_at
