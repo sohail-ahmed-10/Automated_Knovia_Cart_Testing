@@ -4,12 +4,15 @@ Steps 1–4 of the test pipeline (see the root README). The dashboard runs them 
 URL through the server (`server/jobs.py`), then hands over to the runner for steps 5–7:
 
 1. **Scrape** the shop with `data scraping/scrape_shopify.py` (Shopify shops only).
-2. **Format** the scraped `products.csv` into the chat app's catalog upload format. It fills
+2. **Format** the scraped `KNOVIA_CART_products.csv` into the chat app's catalog upload format. It fills
    any missing values with synthetic data.
 3. **Write the Q&A file**: a test conversation of 15–20 turns, with the correct answer for each.
    An existing Q&A file that still fits the catalog is kept.
 4. **Activate the catalog**: upload it in the Knovia Cart UI with Playwright, click
-   **Upload and activate**, and wait until the catalog is active.
+   **Upload and activate**, and wait until the catalog is active. The file is sent as
+   `KNOVIA_CART_<dataset>.csv`. With **Show the browser** the window opens maximized and the
+   page uses the real window size (like the chat step), so display scaling can't push the
+   dialog off screen; headless, the page is 1280×900, so every saved screenshot has one size.
 
 The steps are plain functions in `pipeline.py` (`scrape`, `format_dataset`, `write_qa`,
 `load_into_chat_app`). What they write follows the **dataset hand-over** in the root README.
@@ -23,11 +26,11 @@ committed.
 
 | File | What it is |
 |---|---|
-| `<dataset>.csv` | The catalog in the chat app's upload format. This is the file that gets uploaded. |
-| `<dataset>_qa.txt` | The Q&A file the runner reads: `[Turn N]`, `Customer:`, `Correct answer (English):`. |
-| `<dataset>_qa.<time>.bak.txt` | The previous Q&A file, kept when a run writes a new one, in case it was reviewed. |
-| `raw/<store>/products.csv`, `variants.csv` | The raw scrape. |
-| `upload_result.png` / `upload_error.png` | A screenshot of the upload dialog at the end. |
+| `KNOVIA_CART_<dataset>.csv` | The catalog in the chat app's upload format. This is the file that gets uploaded. |
+| `KNOVIA_CART_<dataset>_qa.txt` | The Q&A file the runner reads: `[Turn N]`, `Customer:`, `Correct answer (English):`. |
+| `KNOVIA_CART_<dataset>_qa.<time>.bak.txt` | The previous Q&A file, kept when a run writes a new one, in case it was reviewed. |
+| `raw/<store>/KNOVIA_CART_products.csv`, `KNOVIA_CART_variants.csv` | The raw scrape. |
+| `KNOVIA_CART_upload_result.png` / `KNOVIA_CART_upload_error.png` | A screenshot of the upload dialog at the end. |
 
 `<dataset>` is the shop's name from its address: `kurand.jp` → `kurand`,
 `kanademono.design` → `kanademono`, `shop.ippodo-tea.co.jp` → `ippodo-tea`.
@@ -102,8 +105,8 @@ Every file is checked before it's saved:
 - answers have no lists or markdown, stay short (at most 90 words outside a `Totals:` block),
   and contain no left-over draft text such as "let's use" or "wait,".
 
-An existing `<dataset>_qa.txt` that fails these checks (for example an older file with product
-codes) is kept as `<dataset>_qa.<time>.bak.txt`, and a new one is written.
+An existing `KNOVIA_CART_<dataset>_qa.txt` that fails these checks (for example an older file with product
+codes) is kept as `KNOVIA_CART_<dataset>_qa.<time>.bak.txt`, and a new one is written.
 
 If a Gemini draft fails a check, Gemini gets one chance to fix it. If it still fails, or the
 key or model is rejected, the app uses the offline generator, and the log says why.

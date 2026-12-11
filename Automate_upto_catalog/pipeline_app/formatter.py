@@ -11,6 +11,7 @@ recorded so the UI can show what was invented.
 
 import csv
 import hashlib
+import io
 import random
 import re
 import statistics
@@ -42,6 +43,43 @@ STOP_TAG_PATTERNS = [
 ]
 
 JA_RE = re.compile(r"[぀-ヿ一-鿿]")
+
+
+def _parses_as_full_row(line: str) -> bool:
+    """True when this one physical line reads as a complete upload row by itself."""
+    try:
+        parsed = list(csv.reader([line], strict=True))
+    except csv.Error:
+        return False
+    return len(parsed) == 1 and len(parsed[0]) == len(UPLOAD_COLUMNS)
+
+
+def guard_multiline_description(row: dict) -> dict:
+    """Keep the chat app's CSV reader from splitting a multi-line description.
+
+    While reading a quoted multi-line cell, the chat app treats any later line that
+    parses as a full row on its own (8 commas, so 9 columns) as the start of a new row,
+    and rejects the upload. A description sentence with exactly 8 commas triggers that.
+    For each such line, the last comma becomes a semicolon, which keeps the text readable.
+    """
+    for _ in range(100):
+        buf = io.StringIO()
+        csv.DictWriter(buf, fieldnames=UPLOAD_COLUMNS).writerow(row)
+        record_lines = buf.getvalue().splitlines()
+        bad = next((ln for ln in record_lines[1:] if _parses_as_full_row(ln)), None)
+        if bad is None:
+            return row
+        desc_lines = row["description"].split("\n")
+        for j in range(1, len(desc_lines)):
+            text = desc_lines[j]
+            if "," in text and bad.startswith(text.replace('"', '""')):
+                cut = text.rindex(",")
+                desc_lines[j] = text[:cut] + ";" + text[cut + 1:]
+                break
+        else:
+            return row          # not inside the description; leave it for the app to report
+        row["description"] = "\n".join(desc_lines)
+    return row
 
 
 def is_japanese(rows) -> bool:
@@ -202,7 +240,7 @@ def format_catalog(products_csv: Path, out_csv: Path, store: str, seed: int = 7)
             words += [v for v in vals if len(v) <= MAX_OPTION_WORD]
         search_word = "|".join(dict.fromkeys(w for w in words if w))
 
-        rows.append({
+        rows.append(guard_multiline_description({
             "id": pid,
             "category": category,
             "product_name": name,
@@ -212,7 +250,7 @@ def format_catalog(products_csv: Path, out_csv: Path, store: str, seed: int = 7)
             "description": "\n".join(lines),
             "price": price_min,
             "stock": IN_STOCK_QTY if available else 0,
-        })
+        }))
 
     out_csv.parent.mkdir(parents=True, exist_ok=True)
     with out_csv.open("w", encoding="utf-8-sig", newline="") as f:
