@@ -5,7 +5,7 @@ for each shop (`server/jobs.py`) after the dataset steps; it also runs on its ow
 
 | # | Stage | Status | Output |
 |---|---|---|---|
-| 5 | Chat run: type every `Customer:` line of `KNOVIA_CART_<dataset>_qa.txt` in the chat UI, download the conversation (Playwright) | **built** | `KNOVIA_CART_conversation.json` |
+| 5 | Chat run: send every `Customer:` line of `KNOVIA_CART_<dataset>_qa.txt` to the Knovia Cart API (`POST /v1/chat`), save the conversation | **built** | `KNOVIA_CART_conversation.json` |
 | 6 | Evaluate through the evaluator's HTTP API | **built** | `KNOVIA_CART_evaluation.json`, `.csv`, `_report.pdf` |
 | 7 | Report: the run's summary, compared with the previous run | **built** | `KNOVIA_CART_summary.json`, `KNOVIA_CART_summary.md` |
 
@@ -22,18 +22,17 @@ cd runner
 py -3.14 -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install -e ".[dev]"
-python -m playwright install chromium   # needed for step 5 (chat)
 ```
 
 ## Run
 
-The chat app must be running: API on `:8000`, UI on `:5173`.
+The Knovia Cart API must be running (`make run` in the Cart repo, `:8000`). The test chat UI is not needed.
 
 ```powershell
 python -m runner list                                         # datasets under data/datasets/
 python -m runner rename-files                                 # give files saved before the KNOVIA_CART_ prefix their new name (datasets, runs, runs' dataset/ copies; safe to repeat)
-python -m runner run kanademono --from chat --dry-run         # check inputs, no browser, no LLM calls
-python -m runner run kanademono --from chat --turns 1-5 --headed
+python -m runner run kanademono --from chat --dry-run         # check inputs, no LLM calls
+python -m runner run kanademono --from chat --turns 1-5
 ```
 
 | Option | Meaning |
@@ -42,7 +41,7 @@ python -m runner run kanademono --from chat --turns 1-5 --headed
 | `--from evaluate --run ID` | evaluate an existing run's `KNOVIA_CART_conversation.json` again, then write its report |
 | `--from report --run ID` | write an existing run's `KNOVIA_CART_summary.json` / `KNOVIA_CART_summary.md` again (files only, no calls) |
 | `--turns 1-5` | only these turns (`1,3,7-9` works too); default all |
-| `--headed` | show the browser |
+| `--headed` | no effect on the runner any more (the chat stage has no browser); kept so the dashboard's jobs still work |
 | `--dry-run` | read the Q&A file, create the run folder and `KNOVIA_CART_run.json`, then stop |
 
 With `--from chat` the runner can't check that the active catalog matches
@@ -64,30 +63,39 @@ and status values match `dashboard/src/eval/types.ts`.
 
 ## Step 5: chat run
 
-- A fresh browser context per run (chats live in `localStorage`). Headless: page size
-  1440×900, so the sidebar's **New chat** is visible. `--headed`: a maximized window
-  using the real window size, so display scaling can't push the message box off screen.
-- It waits until the **Message** box is enabled. A disabled box means the chat API is
-  offline, and the stage fails with that message after 30 s.
-- For each turn it fills **Message**, presses Enter, waits for **Stop answering** to appear
-  (15 s) and disappear (`KC_TURN_TIMEOUT_S`), and records the seconds in `KNOVIA_CART_run.json`.
-- A timed-out turn is stopped with the UI's Stop button and recorded as `timeout`, and the
-  run goes on so the turns stay in line with the Q&A file. After 3 failed turns in a row the
-  stage stops (rate-limited turns count too), saves `KNOVIA_CART_chat_failure.png` and the turns typed so
-  far as a partial `KNOVIA_CART_conversation.json` (for reading; it is not evaluated). An error answer in the export is recorded as `failed`.
-- **Rate limits:** the chat app refuses a 7th message within 60 s ("Please wait a moment
-  …") and passes on the AI provider's limit ("The AI provider is rate limiting requests
-  …"). The runner sends at most `KC_MAX_TURNS_PER_MIN` lines per rolling minute. A refused
-  turn is recorded as `rate_limited`, the runner waits `KC_RATE_LIMIT_COOLDOWN_S` and
-  sends one line per minute fewer for the rest of the run. The refusal is spotted in
-  English or Japanese, after the UI has finished typing the answer out. On a free AI key,
-  start with `KC_MAX_TURNS_PER_MIN=2`. It doesn't resend, because an extra turn would no longer line up
-  with the Q&A file.
-- At the end it clicks **Download this conversation as JSON**. The file is saved as
-  `KNOVIA_CART_conversation.json` and its turn count is checked.
-- On failure it saves a screenshot as `KNOVIA_CART_chat_failure.png` in the run folder.
-- Tests use `tests/fixtures/fake_chat.html`, a stand-in page with the same labels. They
-  never contact the real chat app.
+The runner calls the Knovia Cart API directly, the way Knovia core does (module contract v1,
+`POST /v1/chat` in JSON mode; `src/runner/chat_api.py`). No browser: the old test chat UI
+(`ui/web` in the Cart repo) speaks the API from before contract v1 and no longer works.
+
+- Before the chat it checks `/health` and `/v1/categories`: on OpenSearch `/health` has no
+  `catalog.active`, so a catalog counts as active when `/v1/categories` lists products.
+- Every line is one `POST /v1/chat` with `{message, conversation_id, context: {cart: []}}`.
+  The first answer's `conversation_id` goes with every later line (one conversation), and
+  `X-Knovia-End-User` is `kc-runner-<shop>-<run_id>`. Locally (`make run`) Cart serves its
+  dev tenant; set `KC_TENANT_ID` to send `X-Knovia-Tenant-Id` for another tenant. Each answer
+  is timed in `KNOVIA_CART_run.json`.
+- The answers are saved as `KNOVIA_CART_conversation.json` in the format the chat UI used to
+  export (turn, input, output: status, text, english, japanese, products, web_sources,
+  request_id), so step 6 and the evaluator read it as before. **Cart answers in one language,
+  the store's** (locally without core: Japanese), so one of `english` / `japanese` is `null`.
+  Contract products become the cards (`product_id`, `title`, `price`, `stock`), and each
+  product's source snippet becomes its `evidence`. The contract has no product notes and no
+  clarifying-question options.
+- A turn without an answer within `KC_TURN_TIMEOUT_S` is recorded as `timeout`, an error answer
+  or an HTTP error as `failed`. Every sent line keeps its place in the conversation, so the
+  turns stay in line with the Q&A file. After 3 failed turns in a row the stage stops
+  (rate-limited turns count too) and saves the turns sent so far as a partial
+  `KNOVIA_CART_conversation.json` (for reading; it is not evaluated).
+- **Rate limits:** Cart passes on the AI provider's limit as an error answer ("The AI provider
+  is rate limiting requests …", in English or Japanese). The runner sends at most
+  `KC_MAX_TURNS_PER_MIN` lines per rolling minute. A refused turn is recorded as
+  `rate_limited`, the runner waits `KC_RATE_LIMIT_COOLDOWN_S` and sends one line per minute
+  fewer for the rest of the run. On a free AI key, start with `KC_MAX_TURNS_PER_MIN=2`. It
+  doesn't resend, because an extra turn would no longer line up with the Q&A file.
+- The stage's details in `KNOVIA_CART_run.json` include the run's tokens (`tokens.input`,
+  `tokens.output`, `tokens.model`) from each answer's `usage`.
+- Tests use `tests/fake_cart_api.py`, a local stand-in for Cart's contract v1 API. They never
+  contact the real chat app.
 
 ## Step 6: evaluate
 
@@ -141,8 +149,9 @@ Format: the root README, `KNOVIA_CART_summary.json`. A missing `KNOVIA_CART_eval
 
 | Variable | Default |
 |---|---|
-| `KC_CHAT_UI_URL` | `http://localhost:5173` |
-| `KC_API_URL` | `http://localhost:8000` |
+| `KC_API_URL` | `http://localhost:8000` (the Knovia Cart API) |
+| `KC_TENANT_ID` | none (Cart's dev tenant on a local run; else sent as `X-Knovia-Tenant-Id`) |
+| `KC_CHAT_UI_URL` | `http://localhost:5173` (not used by the runner; the dataset part's catalog upload still reads it) |
 | `KC_EVALUATOR_URL` | none (set it in `runner/.env`) |
 | `KC_EVAL_TIMEOUT_S` | `1200` |
 | `KC_EVAL_POLL_S` | `5` |
@@ -151,13 +160,13 @@ Format: the root README, `KNOVIA_CART_summary.json`. A missing `KNOVIA_CART_eval
 | `KC_DATA_DIR` | `<repo>/data` |
 | `KC_TURN_TIMEOUT_S` | `120` (longest wait for one answer) |
 | `KC_TURN_GAP_S` | `4` (shortest pause between turns) |
-| `KC_MAX_TURNS_PER_MIN` | `5` (lines per rolling 60 s; the chat app refuses a 7th; `0` = off) |
+| `KC_MAX_TURNS_PER_MIN` | `5` (lines per rolling 60 s, to stay under the AI provider's limit; `0` = off) |
 | `KC_RATE_LIMIT_COOLDOWN_S` | `60` (wait after a rate-limited answer) |
 
 ## Tests
 
 ```powershell
-python -m pytest   # 73 tests; fakes only: no chat app, LLM or evaluator
+python -m pytest   # 91 tests; fakes only: no chat app, LLM or evaluator
 ```
 
 The evaluator tests run on a fake clock (no real waiting): network drops, an evaluator down

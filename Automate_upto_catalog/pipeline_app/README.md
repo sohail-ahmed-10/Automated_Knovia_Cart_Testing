@@ -8,11 +8,16 @@ URL through the server (`server/jobs.py`), then hands over to the runner for ste
    any missing values with synthetic data.
 3. **Write the Q&A file**: a test conversation of 15–20 turns, with the correct answer for each.
    An existing Q&A file that still fits the catalog is kept.
-4. **Activate the catalog**: upload it in the Knovia Cart UI with Playwright, click
-   **Upload and activate**, and wait until the catalog is active. The file is sent as
-   `KNOVIA_CART_<dataset>.csv`. With **Show the browser** the window opens maximized and the
-   page uses the real window size (like the chat step), so display scaling can't push the
-   dialog off screen; headless, the page is 1280×900, so every saved screenshot has one size.
+4. **Activate the catalog**: run the Knovia Cart repo's own seed script,
+   `<KC_CART_REPO>\.venv\Scripts\python.exe scripts/seed_catalog.py --file KNOVIA_CART_<dataset>.csv`,
+   from that repo's folder. It reads the Cart repo's `.env` (tenant, OpenSearch, embedder),
+   builds a new index version and swaps the alias, so the running chat app serves the new
+   catalog at once. The step then checks `GET /v1/categories` on the chat API and fails if the
+   catalog isn't listed; rows the script skipped are counted in the step's note. Needs
+   `KC_CART_REPO` in `runner/.env`, the Cart repo's `.venv` (`.\scripts\dev.ps1 setup`),
+   OpenSearch (`.\scripts\stack.ps1 up`) and the chat app (`.\scripts\dev.ps1 run`).
+   (Until 14 Dec this step uploaded the file in the chat app's test UI with Playwright; that
+   UI no longer matches the backend. `uploader.py` is kept but unused.)
 
 The steps are plain functions in `pipeline.py` (`scrape`, `format_dataset`, `write_qa`,
 `load_into_chat_app`). What they write follows the **dataset hand-over** in the root README.
@@ -26,11 +31,10 @@ committed.
 
 | File | What it is |
 |---|---|
-| `KNOVIA_CART_<dataset>.csv` | The catalog in the chat app's upload format. This is the file that gets uploaded. |
+| `KNOVIA_CART_<dataset>.csv` | The catalog in the chat app's upload format. This is the file step 4 seeds. |
 | `KNOVIA_CART_<dataset>_qa.txt` | The Q&A file the runner reads: `[Turn N]`, `Customer:`, `Correct answer (English):`. |
 | `KNOVIA_CART_<dataset>_qa.<time>.bak.txt` | The previous Q&A file, kept when a run writes a new one, in case it was reviewed. |
 | `raw/<store>/KNOVIA_CART_products.csv`, `KNOVIA_CART_variants.csv` | The raw scrape. |
-| `KNOVIA_CART_upload_result.png` / `KNOVIA_CART_upload_error.png` | A screenshot of the upload dialog at the end. |
 
 `<dataset>` is the shop's name from its address: `kurand.jp` → `kurand`,
 `kanademono.design` → `kanademono`, `shop.ippodo-tea.co.jp` → `ippodo-tea`.

@@ -28,8 +28,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     run.add_argument("--run", dest="run_id", help="existing run folder to continue, e.g. 2026-12-09_105208")
     run.add_argument("--turns", help="only these turns, e.g. 1-5 or 1,3,7-9 (default: all)")
-    run.add_argument("--headed", action="store_true", help="show the browser while it works")
-    run.add_argument("--dry-run", action="store_true", help="read inputs and create the run folder; no browser, no LLM calls")
+    run.add_argument("--headed", action="store_true", help="no effect (the chat stage calls the API, no browser); kept so old commands still run")
+    run.add_argument("--dry-run", action="store_true", help="read inputs and create the run folder; no LLM calls")
 
     sub.add_parser("list", help="list the datasets under data/datasets/")
     sub.add_parser("rename-files", help="give files saved before the KNOVIA_CART_ prefix their prefixed name")

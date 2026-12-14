@@ -18,7 +18,7 @@ from pipeline_app.pipeline import dataset_name, normalize_store
 
 FAKE_RUNNER = Path(__file__).with_name("fake_runner.py")
 QA = "".join(f"[Turn {n}]\nCustomer: q{n}\n\nCorrect answer (English):\n   a{n}\n\n" for n in (1, 2, 3))
-OPTIONS = {"max_products": 10, "turns": None, "headed": False, "new_qa": False}
+OPTIONS = {"max_products": 10, "turns": None, "new_qa": False}
 
 
 class FakeSteps:
@@ -56,7 +56,7 @@ class FakeSteps:
         qa.write_text(QA, encoding="utf-8")
         return {"qa_txt": qa, "turns": 3, "generator": "offline", "issues": [], "kept": False}
 
-    def load_into_chat_app(self, catalog_csv, products, chat_ui_url, headless, log):
+    def load_into_chat_app(self, catalog_csv, products, cart_repo, api_url, log):
         self.calls.append(("load", catalog_csv.stem))
         if self.gate:
             self.gate.wait(5)
@@ -429,3 +429,13 @@ def test_delete_route(data, monkeypatch):
     assert response.status_code == 200 and response.get_json() == {"deleted": "kurand/2026-12-09_151413"}
     assert client.delete("/api/runs/kurand/2026-12-09_151413").status_code == 404
     assert client.get("/api/runs").get_json() == []
+
+
+def test_a_job_has_no_headed_option_any_more(monkeypatch):
+    """The chat step calls the API and step 4 runs the seed script: no browser to show."""
+    from server import app as server_app
+
+    started = {}
+    monkeypatch.setattr(server_app.pipeline, "start", lambda urls, options: started.update(options) or None)
+    server_app.app.test_client().post("/api/jobs", json={"urls": ["https://kurand.jp"], "headed": True})
+    assert started and "headed" not in started

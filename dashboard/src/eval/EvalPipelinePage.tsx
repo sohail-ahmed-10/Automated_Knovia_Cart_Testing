@@ -136,7 +136,6 @@ function NewRun(props: {
   const [text, setText] = useState(() => localStorage.getItem(URLS_KEY) ?? "");
   const [maxProducts, setMaxProducts] = useState("200");
   const [turns, setTurns] = useState("");
-  const [headed, setHeaded] = useState(false);
   const [newQa, setNewQa] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const urls = parseUrls(text);
@@ -158,7 +157,6 @@ function NewRun(props: {
       await props.start(urls, {
         max_products: Number(maxProducts),
         turns: turns ? Number(turns) : null,
-        headed,
         new_qa: newQa,
       });
     } catch (exc) {
@@ -195,7 +193,6 @@ function NewRun(props: {
           <NumberField label="Products per shop" value={maxProducts} onChange={setMaxProducts} hint="at most" error={productsProblem} />
           <NumberField label="Questions to ask" value={turns} placeholder="all" onChange={setTurns} hint="first N; empty = all" error={questionsProblem} />
           <Check checked={newQa} onChange={setNewQa} label="Write a new Q&A file" hint="otherwise a Q&A file that still fits the catalog is kept" />
-          <Check checked={headed} onChange={setHeaded} label="Show the browser" hint="watch the upload and the chat" />
         </fieldset>
       </div>
 

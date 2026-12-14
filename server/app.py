@@ -1,7 +1,7 @@
 """HTTP API for the dashboard, and the built dashboard itself.
 
     GET  /api/status              chat app, Gemini and evaluator: ready or not
-    POST /api/jobs                start a job: {"urls": [...], "max_products", "turns", "headed", "new_qa"}
+    POST /api/jobs                start a job: {"urls": [...], "max_products", "turns", "new_qa"}
     GET  /api/jobs/current        the current (or last) job, polled by the dashboard
     POST /api/jobs/current/stop   stop it
     GET  /api/runs                run history from data/runs/
@@ -56,6 +56,11 @@ def status():
 
     health = _get_json(f"{config.chat_api_url()}/health")
     catalog = (health or {}).get("catalog") or {}
+    if health is not None and "active" not in catalog:
+        # OpenSearch: /health has no catalog state; /v1/categories answers 503 without an active catalog.
+        categories = _get_json(f"{config.chat_api_url()}/v1/categories")
+        total = (categories or {}).get("total_products") or 0
+        catalog = {"active": bool(total), "total_products": total}
     evaluator = config.evaluator_url()
     evaluator_health = _get_json(f"{evaluator}/api/health") if evaluator else None
     return jsonify({
@@ -87,7 +92,6 @@ def create_job():
         options = {
             "max_products": max(1, min(int(data.get("max_products") or 200), 2000)),
             "turns": max(1, turns) if turns else None,
-            "headed": bool(data.get("headed", False)),
             "new_qa": bool(data.get("new_qa", False)),
         }
     except (TypeError, ValueError):

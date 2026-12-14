@@ -70,7 +70,7 @@ describe("turns", () => {
 
 describe("defaultShopIndex", () => {
   const job = (shops: ShopRun[]): Job => ({
-    id: "j", status: "running", options: { max_products: 200, turns: null, headed: false, new_qa: false },
+    id: "j", status: "running", options: { max_products: 200, turns: null, new_qa: false },
     started: 0, finished: null, stop_requested: false, shops,
   });
 

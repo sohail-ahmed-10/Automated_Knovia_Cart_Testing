@@ -3,7 +3,7 @@
 Settings stay in the two existing .env files (both git-ignored), read again on every run so
 an edit needs no restart:
   Automate_upto_catalog/.env  GEMINI_API_KEY, GEMINI_MODEL       (dataset part)
-  runner/.env                 KC_EVALUATOR_URL, KC_CHAT_UI_URL, ... (runner)
+  runner/.env                 KC_EVALUATOR_URL, KC_API_URL, KC_CART_REPO, ... (runner)
 """
 
 from __future__ import annotations
@@ -52,6 +52,11 @@ def chat_ui_url() -> str:
 
 def chat_api_url() -> str:
     return runner_env().get("KC_API_URL", "http://localhost:8000").rstrip("/")
+
+
+def cart_repo() -> str | None:
+    """The Knovia Cart repo's folder: step 4 runs its scripts/seed_catalog.py."""
+    return (runner_env().get("KC_CART_REPO") or "").strip() or None
 
 
 def evaluator_url() -> str | None:

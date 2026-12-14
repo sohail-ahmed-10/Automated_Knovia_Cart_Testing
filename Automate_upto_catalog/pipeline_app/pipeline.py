@@ -1,7 +1,7 @@
 """
 The dataset part of the pipeline for one shop, as four steps the server calls in order:
 
-    scrape -> format -> Q&A file -> load catalog (upload and activate in the chat app)
+    scrape -> format -> Q&A file -> load catalog (the Cart repo's seed script, checked through the chat API)
 
 They write the dataset hand-over (see the root README):
 data/datasets/<dataset>/KNOVIA_CART_<dataset>.csv and KNOVIA_CART_<dataset>_qa.txt, and leave the catalog active in the chat app. data/ is git-ignored.
@@ -138,16 +138,90 @@ def write_qa(catalog_csv: Path, store: str, dataset: str, log, new: bool = False
 
 # --- 4. load catalog ---------------------------------------------------------------------
 
-def load_into_chat_app(catalog_csv: Path, products: int, chat_ui_url: str, headless: bool, log) -> dict:
-    """Uploads the catalog in the chat UI, clicks Upload and activate, waits until it is active."""
-    from .uploader import upload_catalog          # Playwright: imported only when needed
+#: The seed script's summary line: "Seeded tenant 'dev': 200 products, 600 chunks -> ...".
+SEEDED_LINE = re.compile(r"Seeded tenant '([^']+)': (\d+) products, (\d+) chunks")
+SEED_TIMEOUT_S = 900
 
-    res = upload_catalog(catalog_csv, base_url=chat_ui_url, headless=headless, skip_invalid=False,
-                         screenshot_dir=catalog_csv.parent, log=log)
-    log(f"Upload result: {res['message']}")
-    if not res["ok"]:
-        raise RuntimeError(res["message"])
-    active = res.get("products")
-    if active is not None and active != products:
+
+def cart_python(repo: Path) -> Path:
+    """The Python of the Cart repo's .venv (Windows or Linux layout)."""
+    for candidate in (repo / ".venv" / "Scripts" / "python.exe", repo / ".venv" / "bin" / "python"):
+        if candidate.is_file():
+            return candidate
+    raise RuntimeError(f"{repo} has no .venv: set it up once in that folder with .\\scripts\\dev.ps1 setup "
+                       "(Linux/macOS: make setup)")
+
+
+def _run_seed(cmd: list[str], cwd: Path, log) -> tuple[int, list[str]]:
+    """Runs the seed script, logs each line it prints, returns (exit code, lines)."""
+    env = {**os.environ, "PYTHONIOENCODING": "utf-8"}
+    proc = subprocess.Popen(cmd, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                            text=True, encoding="utf-8", errors="replace")
+    lines: list[str] = []
+    started = time.monotonic()
+    assert proc.stdout is not None
+    for raw in proc.stdout:
+        line = raw.rstrip()
+        lines.append(line)
+        if line:
+            log(line)
+        if time.monotonic() - started > SEED_TIMEOUT_S:
+            proc.kill()
+            lines.append(f"no result within {SEED_TIMEOUT_S} s; stopped")
+            break
+    return proc.wait(), lines
+
+
+def _active_products(api_url: str, attempts: int = 3) -> int | None:
+    """total_products from the chat API's GET /v1/categories, or None (503: no active catalog)."""
+    import json
+    import urllib.error
+    import urllib.request
+
+    url = f"{api_url.rstrip('/')}/v1/categories".replace("://localhost:", "://127.0.0.1:")
+    for attempt in range(attempts):
+        try:
+            with urllib.request.urlopen(url, timeout=30) as resp:  # noqa: S310 (local URL from settings)
+                return int(json.loads(resp.read().decode("utf-8")).get("total_products") or 0)
+        except urllib.error.HTTPError:
+            return None
+        except (OSError, ValueError):
+            if attempt + 1 < attempts:
+                time.sleep(2)
+    return None
+
+
+def load_into_chat_app(catalog_csv: Path, products: int, cart_repo: str | None, api_url: str, log,
+                       run_seed=None, active_products=None) -> dict:
+    """Seeds the catalog with the Cart repo's own script (scripts/seed_catalog.py: new index,
+    alias swap), then checks through the chat API that the catalog is active.
+
+    The script reads the Cart repo's .env for the tenant, OpenSearch and the embedder, so the
+    catalog lands where the running Cart reads it. `run_seed` and `active_products` are for tests."""
+    if not cart_repo:
+        raise RuntimeError("KC_CART_REPO is not set: add the Knovia Cart repo's folder to runner/.env, "
+                           "e.g. KC_CART_REPO=D:\\-BJIT-_Ecommerce_RaaS")
+    repo = Path(cart_repo)
+    if not (repo / "scripts" / "seed_catalog.py").is_file():
+        raise RuntimeError(f"{repo} is not the Knovia Cart repo (no scripts/seed_catalog.py): check KC_CART_REPO")
+    python = cart_python(repo)
+
+    cmd = [str(python), "scripts/seed_catalog.py", "--file", str(Path(catalog_csv).resolve())]
+    log(f"Seeding the catalog with {repo / 'scripts' / 'seed_catalog.py'}")
+    code, lines = (run_seed or _run_seed)(cmd, repo, log)
+    seeded = next((m for m in map(SEEDED_LINE.search, lines) if m), None)
+    if code != 0 or seeded is None:
+        last = next((line.strip() for line in reversed(lines) if line.strip()), f"exit code {code}")
+        raise RuntimeError(f"seeding the catalog failed: {last}")
+    skipped = sum(1 for line in lines if line.strip().startswith("skipped:"))
+
+    active = (active_products or _active_products)(api_url)
+    if not active:
+        raise RuntimeError(f"the catalog was seeded, but the chat API at {api_url} does not list it "
+                           "(is Cart running? start it with .\\scripts\\dev.ps1 run in the Cart repo)")
+    if active != products:
         log(f"Warning: the chat app reports {active} active products; the catalog has {products}")
-    return res
+    message = seeded.string.strip()
+    log(f"Load result: {active} products active")
+    return {"ok": True, "products": active, "message": message, "screenshot": None,
+            "tenant": seeded.group(1), "skipped_rows": skipped}
