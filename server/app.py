@@ -1,7 +1,7 @@
 """HTTP API for the dashboard, and the built dashboard itself.
 
     GET  /api/status              chat app, Gemini and evaluator: ready or not
-    POST /api/jobs                start a job: {"urls": [...], "max_products", "turns", "headed", "new_qa"}
+    POST /api/jobs                start a job: {"urls": [...], "max_products", "turns", "new_qa"}
     GET  /api/jobs/current        the current (or last) job, polled by the dashboard
     POST /api/jobs/current/stop   stop it
     GET  /api/runs                run history from data/runs/
@@ -92,7 +92,6 @@ def create_job():
         options = {
             "max_products": max(1, min(int(data.get("max_products") or 200), 2000)),
             "turns": max(1, turns) if turns else None,
-            "headed": bool(data.get("headed", False)),
             "new_qa": bool(data.get("new_qa", False)),
         }
     except (TypeError, ValueError):

@@ -138,7 +138,6 @@ export interface JobOptions {
   max_products: number;
   /** Chat only the first N turns; null = all. */
   turns: number | null;
-  headed: boolean;
   new_qa: boolean;
 }
 

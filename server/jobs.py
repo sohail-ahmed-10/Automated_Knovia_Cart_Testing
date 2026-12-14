@@ -267,8 +267,6 @@ class Pipeline:
         cmd = [*self.runner_cmd, "run", shop.dataset, "--from", "chat"]
         if opts.get("turns") and opts["turns"] < shop.facts.get("qa_turns", 10**6):
             cmd += ["--turns", f"1-{opts['turns']}"]
-        if opts.get("headed"):
-            cmd.append("--headed")
         env = {**os.environ, "PYTHONIOENCODING": "utf-8",
                "PYTHONPATH": os.pathsep.join(filter(None, [str(config.RUNNER_SRC), os.environ.get("PYTHONPATH")]))}
         flags = subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0

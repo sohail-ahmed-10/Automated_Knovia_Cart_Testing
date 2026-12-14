@@ -271,7 +271,7 @@ python -m runner rename-files   # once: files saved before the KNOVIA_CART_ pref
 | `--from evaluate --run 2026-12-09_105208` | Evaluate an existing run's `KNOVIA_CART_conversation.json` again, then write its report (same folder; `KNOVIA_CART_run.json` notes the rerun). |
 | `--from report --run 2026-12-09_120424` | Write an existing run's `KNOVIA_CART_summary.json` / `KNOVIA_CART_summary.md` again. Reads files only: no chat app, no evaluator. |
 | `--turns 1-5` | Send only these turns. `1,3,7-9` also works. Default: all. Use a few turns to test the setup before a full run. |
-| `--headed` | No effect since the chat step calls the API (no browser); kept for the dashboard. |
+| `--headed` | No effect since the chat step calls the API (no browser); kept so old commands still run. |
 | `--dry-run` | Check the inputs and create the run record, then stop. |
 
 Exit codes: `0` success, `1` the run failed (see `KNOVIA_CART_run.json` → `error`), `2` bad input
