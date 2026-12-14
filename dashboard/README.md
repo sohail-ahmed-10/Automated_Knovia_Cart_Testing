@@ -8,8 +8,8 @@ goes through seven steps, then the next shop starts:
 | 1 | Scrape the shop's products | Build the dataset | `datasets/<dataset>/raw/` |
 | 2 | Format as the chat app's catalog | Build the dataset | `KNOVIA_CART_<dataset>.csv` |
 | 3 | Q&A file (kept when it still fits the catalog) | Build the dataset | `KNOVIA_CART_<dataset>_qa.txt` |
-| 4 | Upload and activate the catalog in the chat app | Build the dataset | active catalog |
-| 5 | Chat: ask every question in the chat UI | Test the chatbot | `KNOVIA_CART_conversation.json` |
+| 4 | Seed the catalog into the chat app (its seed script) and check it is active | Build the dataset | active catalog |
+| 5 | Chat: send every question to the chat API | Test the chatbot | `KNOVIA_CART_conversation.json` |
 | 6 | Evaluate on the evaluator site | Test the chatbot | `KNOVIA_CART_evaluation_report.pdf`, `.csv`, `.json` |
 | 7 | Report, compared with the previous run | Test the chatbot | `KNOVIA_CART_summary.json`, `KNOVIA_CART_summary.md` |
 

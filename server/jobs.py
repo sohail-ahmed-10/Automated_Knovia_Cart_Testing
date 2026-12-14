@@ -210,10 +210,13 @@ class Pipeline:
             self._load_turns(shop, qa["qa_txt"], opts.get("turns"))
 
             res = self._stage(job, shop, "load", lambda log: steps.load_into_chat_app(
-                fmt["catalog_csv"], fmt["products"], config.chat_ui_url(), not opts.get("headed"), log))
+                fmt["catalog_csv"], fmt["products"], config.cart_repo(), config.chat_api_url(), log))
             if res.get("screenshot"):
                 shop.files["Upload screenshot"] = _rel(Path(res["screenshot"]))
-            shop.stages["load"]["note"] = f"{res.get('products')} products active"
+            note = f"{res.get('products')} products active"
+            if res.get("skipped_rows"):
+                note += f", {res['skipped_rows']} rows skipped"
+            shop.stages["load"]["note"] = note
 
             self._run_runner(job, shop)
         except Stopped:

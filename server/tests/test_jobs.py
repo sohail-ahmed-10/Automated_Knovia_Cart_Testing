@@ -56,7 +56,7 @@ class FakeSteps:
         qa.write_text(QA, encoding="utf-8")
         return {"qa_txt": qa, "turns": 3, "generator": "offline", "issues": [], "kept": False}
 
-    def load_into_chat_app(self, catalog_csv, products, chat_ui_url, headless, log):
+    def load_into_chat_app(self, catalog_csv, products, cart_repo, api_url, log):
         self.calls.append(("load", catalog_csv.stem))
         if self.gate:
             self.gate.wait(5)

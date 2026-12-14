@@ -373,6 +373,25 @@ def test_price_evidence_is_added_after_the_catalog_evidence(tmp_path):
     assert "Catalog price: 218 JPY" in evidence[1]["text"]
 
 
+def test_a_reply_in_one_language_gets_card_lines_in_that_language(tmp_path):
+    # Cart answers in the store's language only (contract v1): one part, the other is None.
+    source, target = tmp_path / "conversation.json", tmp_path / "sent.json"
+    tote = {"product_id": "P1", "title": "The Classic Tote", "price": 1285, "stock": 10}
+    source.write_text(json.dumps({"turns": [
+        {"turn": 1, "output": {"status": "ok", "text": "在庫がございます。", "english": None,
+                               "japanese": "在庫がございます。", "products": [tote]}},
+        {"turn": 2, "output": {"status": "ok", "text": "It is in stock.", "english": "It is in stock.",
+                               "japanese": None, "products": [dict(tote)]}},
+    ]}, ensure_ascii=False), encoding="utf-8")
+
+    evaluate_stage.write_evaluator_conversation(source, target)
+    ja, en = (t["output"] for t in json.loads(target.read_text(encoding="utf-8"))["turns"])
+    assert ja["japanese"] == ja["text"] == "在庫がございます。\n\n- The Classic Tote\n  価格: 1,285円 / 在庫: 10"
+    assert ja["english"] is None
+    assert en["english"] == en["text"] == "It is in stock.\n\n- The Classic Tote\n  Price: 1,285 JPY / Stock: 10"
+    assert en["japanese"] is None
+
+
 def test_replies_without_cards_are_sent_as_exported(tmp_path):
     source, target = tmp_path / "conversation.json", tmp_path / "sent.json"
     target.write_text("left over from an earlier try", encoding="utf-8")

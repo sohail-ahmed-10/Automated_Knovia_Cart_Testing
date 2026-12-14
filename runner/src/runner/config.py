@@ -26,6 +26,8 @@ class Settings:
 
     chat_ui_url: str = "http://localhost:5173"
     api_url: str = "http://localhost:8000"
+    #: Sent as X-Knovia-Tenant-Id. Empty: Cart's local run serves its dev tenant (make run).
+    tenant_id: str | None = None
     evaluator_url: str | None = None
     data_dir: Path = REPO_ROOT / "data"
     #: Longest wait for one answer before the turn counts as timed out.
@@ -54,6 +56,7 @@ class Settings:
         return cls(
             chat_ui_url=os.environ.get("KC_CHAT_UI_URL", cls.chat_ui_url).rstrip("/"),
             api_url=os.environ.get("KC_API_URL", cls.api_url).rstrip("/"),
+            tenant_id=(os.environ.get("KC_TENANT_ID") or "").strip() or None,
             evaluator_url=(os.environ.get("KC_EVALUATOR_URL") or "").rstrip("/") or None,
             data_dir=Path(data_dir).resolve() if data_dir else cls.data_dir,
             turn_timeout_s=_float("KC_TURN_TIMEOUT_S", cls.turn_timeout_s),

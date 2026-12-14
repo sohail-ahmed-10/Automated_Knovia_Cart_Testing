@@ -6,8 +6,8 @@ dashboard and press **Start**. For each shop, one after another, the pipeline:
 1. scrapes the shop's products;
 2. formats them as a catalog for the chat app (missing values filled with synthetic data);
 3. writes a question-and-answer file: customer questions with the correct answers;
-4. uploads the catalog into the chat app and waits until it is active;
-5. has the customer conversation with the bot through its real web UI;
+4. seeds the catalog into the chat app with the chat app's own seed script and checks it is active;
+5. has the customer conversation with the bot through its chat API (module contract v1);
 6. sends the conversation to the local evaluator site;
 7. returns the evaluator's results as **PDF, CSV and JSON**, plus a short summary compared
    with the previous run.
@@ -50,9 +50,9 @@ Then the next URL starts at step 1. Every run keeps its files, so runs can be co
             DATASET PART (Automate_upto_catalog/)                    RUNNER (runner/)
   ┌────────────────────────────────────────────────────┐  hand-  ┌──────────────────────────────────────┐
   │ 1 Scrape ─► 2 Format ─► 3 Q&A file ─► 4 Activate   │  over ─►│ 5 Chat ─► 6 Evaluate ─► 7 Report     │ ─► next URL
-  │   (Shopify   (catalog     (Gemini or    catalog    │         │  (Playwright (evaluator   (summary,  │
-  │   products)   CSV)         offline)     (Playwright│         │  in the chat  HTTP API)   compared)  │
-  │                                         in chat UI)│         │  UI)                                 │
+  │   (Shopify   (catalog     (Gemini or    catalog    │         │  (chat API  (evaluator    (summary,  │
+  │   products)   CSV)         offline)     (Cart's    │         │  /v1/chat)   HTTP API)    compared)  │
+  │                                         seed script│         │                                      │
   └────────────────────────────────────────────────────┘         └──────────────────────────────────────┘
    data/datasets/<dataset>/ + active catalog                       data/runs/<dataset>/<run_id>/
 ```
@@ -62,8 +62,8 @@ Then the next URL starts at step 1. Every run keeps its files, so runs can be co
 | 1 | **Scrape**: the shop's `/products.json` (`data scraping/scrape_shopify.py`) | Dataset | shop URL | `raw/<store>/KNOVIA_CART_products.csv`, `KNOVIA_CART_variants.csv` |
 | 2 | **Format**: the chat app's catalog upload format; missing values filled with synthetic data | Dataset | raw `KNOVIA_CART_products.csv` | `KNOVIA_CART_<dataset>.csv` |
 | 3 | **Q&A file**: 15–20 customer questions with the correct answers, checked against the catalog. An existing file that still fits the catalog is kept (it may be reviewed, and runs compare only with the same answer key) | Dataset | `KNOVIA_CART_<dataset>.csv` | `KNOVIA_CART_<dataset>_qa.txt` |
-| 4 | **Activate catalog**: upload `KNOVIA_CART_<dataset>.csv` in the chat UI, click **Upload and activate**, wait until it is indexed and active | Dataset | `KNOVIA_CART_<dataset>.csv` | active catalog in the chat app |
-| 5 | **Chat**: type every customer line in the chat UI, time each answer, download the conversation | Runner | `KNOVIA_CART_<dataset>_qa.txt` | `KNOVIA_CART_conversation.json` |
+| 4 | **Activate catalog**: run the chat app repo's `scripts/seed_catalog.py --file KNOVIA_CART_<dataset>.csv` (new index, alias swap), then check `GET /v1/categories` lists it | Dataset | `KNOVIA_CART_<dataset>.csv` | active catalog in the chat app |
+| 5 | **Chat**: send every customer line to `POST /v1/chat` in one conversation, time each answer, save the conversation | Runner | `KNOVIA_CART_<dataset>_qa.txt` | `KNOVIA_CART_conversation.json` |
 | 6 | **Evaluate**: send the conversation and the Q&A file (as the answer key) to the evaluator through its HTTP API, wait, download its results | Runner | `KNOVIA_CART_conversation.json`, `KNOVIA_CART_<dataset>_qa.txt` | `KNOVIA_CART_evaluation.json`, `KNOVIA_CART_evaluation.csv`, `KNOVIA_CART_evaluation_report.pdf` |
 | 7 | **Report**: pass / partial / fail, pass rate, average and median score, seconds per turn, the turns to look at with the judge's reason, compared with the previous run | Runner | `KNOVIA_CART_run.json`, `KNOVIA_CART_evaluation.json` | `KNOVIA_CART_summary.json`, `KNOVIA_CART_summary.md` |
 
@@ -74,10 +74,11 @@ its six stage ids (`scrape`, `qa`, `load` are recorded as handed over; `chat`, `
 
 Design decisions:
 
-- **Tests go through the real web UI.** Steps 4–5 use [Playwright](https://playwright.dev/python/)
-  to click and type in the chat app, as a customer would. The conversation is saved with
-  the UI's own **Download this conversation as JSON** button, which gives exactly the
-  format the evaluator accepts.
+- **Tests go through the chat app's API.** Step 5 calls `POST /v1/chat` with the module
+  contract v1 body, as Knovia core does; step 4 seeds the catalog with the chat app's own
+  `scripts/seed_catalog.py`. The chat app's test web UI (`ui/web`) no longer matches its
+  backend since contract v1 (9 Dec), so nothing here depends on it. The runner writes the
+  conversation in the format the evaluator accepts.
 - **Files, not a database.** Every run is a folder of plain files (`KNOVIA_CART_run.json`,
   `KNOVIA_CART_conversation.json`, the evaluator's results). They're easy to open, compare and archive.
 - **Shops run one after another.** The chat app has one active catalog, and loading the
@@ -94,9 +95,9 @@ Design decisions:
 |---|---|
 | `dashboard/`: the only UI: shop URLs, Start / Stop, the 7 steps per shop, live questions, evaluation progress, result, files, log, run history (rows open to every file of the run) | ✅ connected to the server; no simulated data; 24 tests. See [Using the dashboard](#using-the-dashboard) |
 | `server/`: runs every URL through steps 1–7, one shop after another; a failed shop doesn't stop the next; follows the runner live; keeps a copy of each run's dataset; deletes runs from the history | ✅ built, 29 tests; tested on the real chat app 2026-12-09 (kurand.jp, yz-store end to end; a non-Shopify URL fails cleanly at step 1) |
-| Steps 1–4: dataset part (`Automate_upto_catalog/`: scraper, formatter, Q&A generator, catalog upload) | ✅ built; with **Show the browser**, the catalog upload opens in a maximized window like the chat |
+| Steps 1–4: dataset part (`Automate_upto_catalog/`: scraper, formatter, Q&A generator, catalog seeding) | ✅ built; step 4 runs the chat app repo's seed script (`KC_CART_REPO`) and checks the catalog through the API |
 | `runner/`: command line, Q&A file reader, run folder, `KNOVIA_CART_run.json`, active-catalog check, rerun of steps 6 and 7, `rename-files` | ✅ built, 73 tests |
-| Step 5: Chat (Playwright) | ✅ built; ran all 29 KANADEMONO turns on the real chat app; pacing for the chat app's rate limit (5 lines/min), refused turns marked `rate_limited` |
+| Step 5: Chat (chat API, contract v1) | ✅ built; calls `POST /v1/chat` directly (until 14 Dec it typed in the chat UI with Playwright); pacing for the chat app's rate limit, refused turns marked `rate_limited`, tokens per turn recorded |
 | Step 6: Evaluate (evaluator HTTP API) | ✅ built; first full automatic run 2026-12-09 (29 turns, 58.6% pass); uploads named `KNOVIA_CART_<dataset>_<run_id>_conversation.json` so they can be told apart on the evaluator; rides out short network drops (see [Step 6 and network drops](#step-6-and-network-drops)) |
 | Step 7: Report | ✅ built; `KNOVIA_CART_summary.json` + `KNOVIA_CART_summary.md`, compared with the previous run |
 | Results site shared by link on the LAN | ⏳ planned (see [Roadmap](#roadmap)); today the server listens on this PC only |
@@ -120,7 +121,7 @@ Automated_Knovia_Cart_Testing/
 │   └── tests/                job loop tests (fake dataset part, fake runner)
 ├── Automate_upto_catalog/    the dataset part (steps 1–4)
 │   ├── data scraping/        scrape_shopify.py
-│   └── pipeline_app/         formatter, Q&A generator (Gemini or offline), catalog upload (Playwright)
+│   └── pipeline_app/         formatter, Q&A generator (Gemini or offline), catalog seeding (chat app's seed script)
 ├── runner/                   Python package: the conversation runner (steps 5–7)
 │   ├── README.md
 │   ├── pyproject.toml
@@ -150,19 +151,19 @@ Automated_Knovia_Cart_Testing/
 |---|---|---|
 | Python | 3.12 or newer (developed on 3.12 and 3.14) | server, dataset part, runner |
 | Node.js + npm | Node 20 or newer | dashboard |
-| Playwright Chromium | installed by `python -m playwright install chromium` | steps 4–5 |
-| **Knovia Cart chat app** | branch `milestone/M1-soft-launch` of the chatbot repo | steps 4–5 |
+| **Knovia Cart chat app** | branch `milestone/M1-soft-launch` of the chatbot repo, cloned on this PC (`KC_CART_REPO`) | steps 4–5 |
 | Knovia Chatbot Evaluator | on the team's LAN (address in `runner/.env`) | step 6 |
 
 The chat app is a separate repository and runs on its own:
 
 | Service | URL | Start (from the chatbot repo, Windows) |
 |---|---|---|
-| API (FastAPI) | `http://localhost:8000` | `.\.venv\Scripts\python.exe -m uvicorn app.main:app --port 8000` |
-| Web UI | `http://localhost:5173` | `cd ui/web` then `npm run dev` |
+| OpenSearch + Redis (Docker) | `http://localhost:9200` | `.\scripts\stack.ps1 up` |
+| API (FastAPI) | `http://localhost:8000` | `.\scripts\dev.ps1 run` (sets the local dev tenant) |
 
-The web UI's dev server listens on `localhost` only (IPv6 `::1`): `http://localhost:5173`
-works, `http://127.0.0.1:5173` does not. Keep `KC_CHAT_UI_URL` on `localhost`.
+Its web UI (`ui/web`) is not needed. Step 4 runs `scripts/seed_catalog.py` with the chat app
+repo's own `.venv` (`.\scripts\dev.ps1 setup` once), so the catalog goes to the tenant and
+OpenSearch that the running chat app reads.
 
 It needs a working LLM key in its own `.env`. Check it with
 `http://localhost:8000/health`: `"model": {"ready": true}`.
@@ -178,7 +179,6 @@ otherwise.
 
 ```powershell
 python -m pip install -r requirements.txt        # server, dataset part and runner (installs runner/ in editable mode)
-python -m playwright install chromium            # the browser for steps 4 and 5
 cd dashboard; npm ci; npm run build; cd ..       # builds the page the server shows (again after dashboard changes)
 ```
 
@@ -240,7 +240,7 @@ None of them use the real chat app, Gemini or the evaluator: fakes stand in for 
 | **Test shops** | Shop URLs (one per line), max products, number of turns, show the browser, write a new Q&A file; **Start** / **Stop**. Start is refused, with a red message under the box, when products per shop is empty or 0, or the number of turns is 0 (empty = all turns). |
 | Pipeline | The 7 steps of the selected shop: status, time, output. During step 6 its card shows the evaluator's phase ("LLM judge 12/20") and a progress bar. |
 | **Conversation** | One cell per question: waiting → answering → answered → pass / partial / fail after the evaluation. Amber = **not tested** (refused by a rate limit, no answer in time, or not sent). After a rate-limit refusal an amber note counts down the 60 s cool-down and shows the new pace. |
-| **Result** | During step 6: the evaluator's progress (percentage, phases, time elapsed and about how long is left, a link to the evaluator run). Then pass rate, verdicts and the comparison with the previous run, with the run's files: **Test results** (evaluation PDF / CSV / JSON, summary, conversation, answer key, log) and **Dataset** (catalog CSV, Q&A file, raw scrape, upload screenshot), each to open or download. |
+| **Result** | During step 6: the evaluator's progress (percentage, phases, time elapsed and about how long is left, a link to the evaluator run). Then pass rate, verdicts and the comparison with the previous run, with the run's files: **Test results** (evaluation PDF / CSV / JSON, summary, conversation, answer key, log) and **Dataset** (catalog CSV, Q&A file, raw scrape), each to open or download. |
 | Log | The runner's and the dataset part's log lines, per step. |
 | **Run history** | Every run in `data/runs/`, newest first, with its PDF / CSV / JSON. Click the run id (chevron) to open the row: the same Test results / Dataset lists as the Result card, from the run's own folder, so they are still there after a reload or a server restart. Runs made before 2026-12-10 have no dataset copy and say so. The trash icon deletes a run folder after a confirmation (not the run that is going). |
 | Downloads | Named `KNOVIA_CART_<name>`; a run's files also carry the dataset and run id, e.g. `KNOVIA_CART_ippodo-tea_2026-12-10_075804_conversation.json`. |
@@ -270,8 +270,8 @@ python -m runner rename-files   # once: files saved before the KNOVIA_CART_ pref
 | `--from chat` | Default. Start at step 5 (Chat) with the catalog the dataset part left active, then evaluate. The run records the active catalog (size, categories). **The runner can't check that this catalog matches the Q&A file**, so check it yourself in the log. |
 | `--from evaluate --run 2026-12-09_105208` | Evaluate an existing run's `KNOVIA_CART_conversation.json` again, then write its report (same folder; `KNOVIA_CART_run.json` notes the rerun). |
 | `--from report --run 2026-12-09_120424` | Write an existing run's `KNOVIA_CART_summary.json` / `KNOVIA_CART_summary.md` again. Reads files only: no chat app, no evaluator. |
-| `--turns 1-5` | Type only these turns. `1,3,7-9` also works. Default: all. Use a few turns to test the browser steps before a full run. |
-| `--headed` | Show the browser while it works (maximized window). |
+| `--turns 1-5` | Send only these turns. `1,3,7-9` also works. Default: all. Use a few turns to test the setup before a full run. |
+| `--headed` | No effect since the chat step calls the API (no browser); kept for the dashboard. |
 | `--dry-run` | Check the inputs and create the run record, then stop. |
 
 Exit codes: `0` success, `1` the run failed (see `KNOVIA_CART_run.json` → `error`), `2` bad input
@@ -305,7 +305,7 @@ follows it can be used by the runner with no other changes.
 |---|---|---|---|
 | 1 | Catalog | `data/datasets/<dataset>/KNOVIA_CART_<dataset>.csv` | the chat app's catalog upload format |
 | 2 | Q&A file | `data/datasets/<dataset>/KNOVIA_CART_<dataset>_qa.txt` | the format in [Data and file formats](#data-and-file-formats) |
-| 3 | Active catalog | in the chat app (API on `:8000`) | the catalog from (1) is uploaded, indexed and embedded, and **active** before a run starts |
+| 3 | Active catalog | in the chat app (API on `:8000`) | the catalog from (1) is seeded, indexed and **active** before a run starts |
 
 - `<dataset>` is the folder name: lower-case letters, digits, `-` and `_`, e.g. `kanademono`.
 - The files are named `KNOVIA_CART_` + the folder name. Other names (`qa.txt`, `kanademono.csv`
@@ -323,7 +323,7 @@ data/datasets/kanademono/
 
 | Deliverable | Runner | If it is wrong or missing |
 |---|---|---|
-| `KNOVIA_CART_<dataset>_qa.txt` | reads every turn, types the `Customer:` lines in the chat UI, sends the file to the evaluator as the answer key | the run stops before anything is sent; the error names the file and line |
+| `KNOVIA_CART_<dataset>_qa.txt` | reads every turn, sends the `Customer:` lines to the chat API, sends the file to the evaluator as the answer key | the run stops before anything is sent; the error names the file and line |
 | `KNOVIA_CART_<dataset>.csv` | only notes whether it exists (stage 1 `ready` / `missing` in `KNOVIA_CART_run.json`) | nothing; the run goes on |
 | Active catalog | asks the chat app's API which catalog is active, records its size and categories in `KNOVIA_CART_run.json` | no active catalog → the run fails before chatting |
 
@@ -332,7 +332,7 @@ data/datasets/kanademono/
 1. `data/datasets/<dataset>/KNOVIA_CART_<dataset>.csv` exists.
 2. `data/datasets/<dataset>/KNOVIA_CART_<dataset>_qa.txt` exists: turns numbered `[Turn 1]`, `[Turn 2]`, …
    with no gaps, each with a `Customer:` line and an indented `Correct answer (English):` block.
-3. The catalog is uploaded in the chat app and active.
+3. The catalog is seeded in the chat app and active.
 4. The self-check below passes.
 
 ### Self-check (no chatting, no LLM calls)
@@ -404,7 +404,7 @@ The chat app's catalog upload format. The chat app checks it on upload.
 data/runs/<shop>/<run_id>/         run_id = YYYY-MM-DD_HHMMSS (a second run in the same second gets -2)
 ├── KNOVIA_CART_run.json                       the run record (below), rewritten after every change
 ├── KNOVIA_CART_run.log                        timestamped log
-├── KNOVIA_CART_conversation.json              step 5: the chat UI's own export
+├── KNOVIA_CART_conversation.json              step 5: the conversation, in the evaluator's format
 ├── KNOVIA_CART_evaluation.json / .csv         step 6: from the evaluator
 ├── KNOVIA_CART_evaluation_report.pdf          step 6: from the evaluator
 ├── KNOVIA_CART_answer_key.txt                 step 6: the answer key sent to the evaluator
@@ -415,7 +415,6 @@ data/runs/<shop>/<run_id>/         run_id = YYYY-MM-DD_HHMMSS (a second run in t
 └── dataset/                                   the dataset this run used, copied by the server after the run
     ├── KNOVIA_CART_<shop>.csv, KNOVIA_CART_<shop>_qa.txt
     ├── raw/KNOVIA_CART_products.csv, raw/KNOVIA_CART_variants.csv
-    └── KNOVIA_CART_upload_result.png          (when step 4 saved one)
 ```
 
 `data/datasets/<shop>/` is overwritten by the next scrape of the same shop; `dataset/` keeps
@@ -508,8 +507,10 @@ The runner reads environment variables. The defaults fit a local setup.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `KC_CHAT_UI_URL` | `http://localhost:5173` | chat app web UI |
-| `KC_API_URL` | `http://localhost:8000` | chat app API (read-only checks) |
+| `KC_API_URL` | `http://localhost:8000` | chat app API: `/health`, `/v1/categories`, `/v1/chat` |
+| `KC_CART_REPO` | none | the chat app repo's folder; step 4 runs its `scripts/seed_catalog.py` (dashboard only) |
+| `KC_TENANT_ID` | none | sent as `X-Knovia-Tenant-Id`; leave it out locally (the chat app's dev tenant is used) |
+| `KC_CHAT_UI_URL` | `http://localhost:5173` | no longer used by the steps (kept for old settings files) |
 | `KC_EVALUATOR_URL` | none | the evaluator, e.g. `http://<host>:8090` (put it in `runner/.env`) |
 | `KC_EVAL_TIMEOUT_S` | `1200` | longest wait for an evaluation |
 | `KC_EVAL_POLL_S` | `5` | how often to ask the evaluator for progress |

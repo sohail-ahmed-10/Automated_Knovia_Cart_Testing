@@ -1,186 +1,134 @@
 """Stage 4: Chat run.
 
-Playwright on the chat UI, as a customer would use it:
+Sends the customer lines straight to the Knovia Cart API, the way Knovia core does
+(module contract v1, POST /v1/chat; see runner/chat_api.py). No browser: the old test chat
+UI speaks the API from before contract v1 and no longer works with Cart.
 
-1. Open a fresh browser context: chats live in the page's localStorage, so a new
-   context means no old conversation can leak into the run.
-2. Open the chat UI, wait until the message box is enabled (the API is online), click New chat.
-3. For every turn: type the customer line in "Message", press Enter, wait for
-   "Stop answering" to appear and go away again, and time it. Then pause before the next one.
-4. Click "Download this conversation as JSON" and save it as conversation.json: the UI's
-   own export, which is what the evaluator accepts.
+1. Every line goes to POST /v1/chat; the first answer's conversation_id goes with every later
+   line, so the whole Q&A file is one conversation. Each answer is timed.
+2. The answers are saved as conversation.json in the format the chat UI used to export
+   (turn, input, output: status, text, english, japanese, products, web_sources,
+   request_id), which is what the evaluator accepts. Cart answers in one language, the
+   store's, so one of english / japanese is null. Contract products become the UI's product
+   cards, and each product's source snippet becomes its evidence.
 
-Rate limits: the chat app refuses a 7th message within 60 s ("Please wait a moment ...")
-and passes on the AI provider's 429s ("The AI provider is rate limiting requests ...").
-The runner sends at most `max_turns_per_min` lines per rolling minute. A refused line is
-recorded as `rate_limited` (its real answer was never tested), and the runner waits
-`rate_limit_cooldown_s` before the next line. It doesn't resend, because an extra turn
-would no longer line up with qa.txt.
+Rate limits: Cart passes on the AI provider's 429s as an error answer ("The AI provider is
+rate limiting requests ...", in the store's language). The runner sends at most
+`max_turns_per_min` lines per rolling minute. A refused line is recorded as `rate_limited`
+(its real answer was never tested), and the runner waits `rate_limit_cooldown_s` before the
+next line. It doesn't resend, because an extra turn would no longer line up with qa.txt.
 
-A turn that takes longer than the timeout is stopped with the UI's Stop button and
-recorded as a timeout. The run goes on, so later turns still line up with qa.txt. After
-several failed turns in a row the stage gives up.
-
-Labels used, from the chat UI (milestone/M1-soft-launch): textarea aria-label "Message",
-buttons "Stop answering", "New chat", "Download this conversation as JSON".
+A turn without an answer within the timeout is recorded as a timeout, and an HTTP error as a
+failed turn. Every sent line keeps its place in conversation.json, so later turns still line
+up with qa.txt. After several failed turns in a row the stage gives up and keeps the partial
+conversation.
 """
 
 from __future__ import annotations
 
 import json
 import logging
+import re
 import statistics
 import time
+from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
 
+from ..chat_api import MAX_MESSAGE_CHARS, ChatApiError, ChatClient, ChatReply, ChatTimeout
 from ..errors import StageFailed
 from ..pacing import Pacer
 from ..run_record import RunJournal, TurnRecord
 
 if TYPE_CHECKING:
-    from playwright.sync_api import Page
-
     from ..pipeline import RunContext
 
 log = logging.getLogger("runner")
 
-#: The chat UI refuses longer messages (MAX_MESSAGE_CHARS in its useChat.ts).
-MAX_MESSAGE_CHARS = 1600
-#: Wait for the page and an enabled message box (the API must be online).
-PAGE_READY_TIMEOUT_MS = 30_000
-#: An answer starts within this time, or the line was not sent.
-ANSWER_START_TIMEOUT_MS = 15_000
 #: Give up after this many failed or timed-out turns in a row.
 MAX_FAILURES_IN_A_ROW = 3
-#: Headless page size: wide enough that the sidebar (with New chat) is shown, not folded
-#: into a menu. Headed runs use the real, maximized window instead (display scaling would
-#: otherwise push the message box below the screen).
-VIEWPORT = {"width": 1440, "height": 900}
-#: The chat app's answers when it refuses a line because of a rate limit, in both
-#: languages: the UI shows the part in the language of the question
-#: (app/agent/service.py and app/agent/generate.py on milestone/M1-soft-launch).
+#: Cart's refusals because of a rate limit, in both languages (app/agent/service.py and
+#: app/agent/generate.py in the Cart repo). Cart shows the store's language.
 RATE_LIMIT_PHRASES = (
     "Please wait a moment before sending another message.",
     "The AI provider is rate limiting requests.",
     "次のメッセージを送信する前に、少しお待ちください。",
     "AIプロバイダーのリクエスト数が制限されています。",
 )
-#: The UI types the answer out after "Stop answering" goes away: wait until the page
-#: text stops changing before reading it.
-SETTLE_POLL_MS = 300
-SETTLE_STABLE_POLLS = 3
-SETTLE_MAX_MS = 30_000
-
-_MESSAGE_BOX_ENABLED = (
-    "() => { const t = document.querySelector('textarea[aria-label=\"Message\"]'); return !!t && !t.disabled; }"
-)
+#: Japanese characters (kana, kanji, full-width forms), to tell which language a reply is in.
+JAPANESE = re.compile(r"[぀-ヿ㐀-鿿ｦ-ﾟ]")
+LATIN = re.compile(r"[A-Za-z]")
 
 
 def run(ctx: RunContext) -> dict[str, Any]:
     too_long = [t.number for t in ctx.turns if len(t.customer) > MAX_MESSAGE_CHARS]
     if too_long:
-        raise StageFailed(f"turns {too_long} are longer than the chat UI's {MAX_MESSAGE_CHARS} characters")
+        raise StageFailed(f"turns {too_long} are longer than the chat API's {MAX_MESSAGE_CHARS} characters")
 
-    # Imported here so the rest of the runner (and --dry-run) works without Playwright.
-    from playwright.sync_api import Error as PlaywrightError
-    from playwright.sync_api import sync_playwright
-
-    with sync_playwright() as pw:
-        try:
-            headed = ctx.options.headed
-            browser = pw.chromium.launch(headless=not headed, args=["--start-maximized"] if headed else [])
-        except PlaywrightError as exc:
-            raise StageFailed(
-                f"could not start Chromium: {_first_line(exc)} (run: python -m playwright install chromium)"
-            ) from exc
-        try:
-            if headed:
-                context = browser.new_context(accept_downloads=True, no_viewport=True)
-            else:
-                context = browser.new_context(accept_downloads=True, viewport=VIEWPORT)
-            page = context.new_page()
-            try:
-                return _chat(ctx, page)
-            except (StageFailed, PlaywrightError):
-                _screenshot(ctx, page)
-                raise
-        finally:
-            browser.close()
-
-
-def _chat(ctx: RunContext, page: Page) -> dict[str, Any]:
-    from playwright.sync_api import Error as PlaywrightError
-    from playwright.sync_api import TimeoutError as PlaywrightTimeout
-
-    settings, journal = ctx.settings, ctx.journal
+    settings = ctx.settings
+    client = ChatClient(
+        settings.api_url,
+        settings.turn_timeout_s,
+        tenant_id=settings.tenant_id,
+        end_user=f"kc-runner-{ctx.options.shop}-{ctx.run.root.name}",
+    )
+    conversation = {
+        "conversation_id": None,
+        "title": ctx.options.shop,
+        "exported_at": None,
+        "turn_count": 0,
+        "turns": [],
+    }
+    usage: list[dict[str, Any]] = []  # each answer's `usage` (tokens), in turn order
     try:
-        page.goto(settings.chat_ui_url, wait_until="domcontentloaded", timeout=PAGE_READY_TIMEOUT_MS)
-    except PlaywrightError as exc:
-        raise StageFailed(f"chat UI not reachable at {settings.chat_ui_url}: {_first_line(exc)}") from exc
-
-    message = page.get_by_label("Message", exact=True)
-    stop = page.get_by_role("button", name="Stop answering", exact=True)
-    try:
-        message.wait_for(state="visible", timeout=PAGE_READY_TIMEOUT_MS)
-        page.wait_for_function(_MESSAGE_BOX_ENABLED, timeout=PAGE_READY_TIMEOUT_MS)
-    except PlaywrightTimeout as exc:
-        raise StageFailed("the chat UI's message box stayed disabled: is the chat API running?") from exc
-
-    new_chat = page.get_by_role("button", name="New chat", exact=True)
-    if new_chat.is_visible():
-        new_chat.click()
-
-    timeout_ms = settings.turn_timeout_s * 1000
-    pacer = Pacer(settings.max_turns_per_min, sleep=lambda s: page.wait_for_timeout(s * 1000))
-    try:
-        _turns(ctx, page, message, stop, pacer, timeout_ms)
+        _turns(ctx, client, conversation, usage)
     except StageFailed as exc:
-        _save_partial(ctx, page)
-        tried = [t for t in journal.record.turns if t.status not in ("pending", "running")]
+        _save_partial(ctx, conversation, usage)
+        tried = [t for t in ctx.journal.record.turns if t.status not in ("pending", "running")]
         if any(t.status == "rate_limited" for t in tried[-MAX_FAILURES_IN_A_ROW:]):
             raise StageFailed(
-                f"{exc}. The AI provider's limit may be used up (free API keys also have a daily "
-                "cap); try later, or lower KC_MAX_TURNS_PER_MIN"
+                f"{exc}. The AI provider's limit may be used up (free API keys also have a daily cap); try "
+                "later, or lower KC_MAX_TURNS_PER_MIN"
             ) from exc
         raise
 
-    saved = _download(ctx, page)
+    saved = _save(ctx, conversation, usage)
     return _details(ctx, saved)
 
 
-def _turns(ctx: RunContext, page: Page, message: Any, stop: Any, pacer: Pacer, timeout_ms: float) -> None:
-    from playwright.sync_api import TimeoutError as PlaywrightTimeout
-
+def _turns(ctx: RunContext, client: ChatClient, conversation: dict[str, Any], usage: list[dict[str, Any]]) -> None:
     settings, journal = ctx.settings, ctx.journal
+    pacer = Pacer(settings.max_turns_per_min)
     failures_in_a_row = 0
     for i, (turn, rec) in enumerate(zip(ctx.turns, journal.record.turns, strict=True)):
         rec.status = "running"
         journal.save()
         log.info("turn %d/%d (qa turn %d): %s", i + 1, len(ctx.turns), turn.number, _short(turn.customer))
 
-        page.wait_for_function(_MESSAGE_BOX_ENABLED, timeout=PAGE_READY_TIMEOUT_MS)
         waited = pacer.wait()
         if waited:
             log.info("  waited %.0f s (at most %d lines per minute)", waited, pacer.limit)
-        limited_before = _rate_limit_count(page)
-        message.fill(turn.customer)
         started = time.perf_counter()
-        message.press("Enter")
         pacer.record_send()
         try:
-            stop.wait_for(state="visible", timeout=ANSWER_START_TIMEOUT_MS)
-        except PlaywrightTimeout:
-            # Either it was not sent, or the answer came back before we looked.
-            if message.input_value().strip():
-                _turn_failed(journal, rec, "the line was not sent (the message box still holds it)")
-                failures_in_a_row = _count_failure(failures_in_a_row)
-                message.fill("")
-                continue
-        try:
-            stop.wait_for(state="hidden", timeout=timeout_ms)
+            reply = client.send(turn.customer, conversation_id=conversation["conversation_id"])
+        except ChatTimeout as exc:
             rec.seconds = round(time.perf_counter() - started, 2)
-            _wait_until_settled(page)
-            if _rate_limit_count(page) > limited_before:
+            _add_turn(conversation, turn.customer, _error_output(f"{exc}; the runner stopped waiting"))
+            _turn_failed(journal, rec, f"{exc}; stopped waiting", status="timeout")
+            failures_in_a_row = _count_failure(failures_in_a_row)
+        except ChatApiError as exc:
+            rec.seconds = round(time.perf_counter() - started, 2)
+            if not conversation["turns"] and "not reachable" in str(exc):
+                raise StageFailed(str(exc)) from exc
+            _add_turn(conversation, turn.customer, _error_output(str(exc)))
+            _turn_failed(journal, rec, str(exc)[:200])
+            failures_in_a_row = _count_failure(failures_in_a_row)
+        else:
+            rec.seconds = round(time.perf_counter() - started, 2)
+            conversation["conversation_id"] = reply.conversation_id or conversation["conversation_id"]
+            _add_turn(conversation, turn.customer, export_output(reply))
+            usage.append(reply.usage)
+            if _is_rate_limit(reply):
                 _turn_failed(journal, rec, "refused by a rate limit; the answer was not tested", status="rate_limited")
                 failures_in_a_row = _count_failure(failures_in_a_row)
                 slower = pacer.slow_down()
@@ -188,73 +136,99 @@ def _turns(ctx: RunContext, page: Page, message: Any, stop: Any, pacer: Pacer, t
                     log.info("  slowing down to at most %d lines per minute for the rest of the run", slower)
                 if settings.rate_limit_cooldown_s > 0 and i < len(ctx.turns) - 1:
                     log.info("  cooling down %.0f s before the next line", settings.rate_limit_cooldown_s)
-                    page.wait_for_timeout(settings.rate_limit_cooldown_s * 1000)
+                    time.sleep(settings.rate_limit_cooldown_s)
                 continue
-            rec.status = "answered"
-            failures_in_a_row = 0
-            log.info("  answered in %.1f s", rec.seconds)
-            journal.save()
-        except PlaywrightTimeout:
-            rec.seconds = round(time.perf_counter() - started, 2)
-            try:
-                stop.click(timeout=5_000)
-                stop.wait_for(state="hidden", timeout=10_000)
-            except PlaywrightTimeout:
-                pass  # it may have finished at the last moment
-            _turn_failed(journal, rec, f"no answer within {settings.turn_timeout_s:.0f} s; stopped", status="timeout")
-            failures_in_a_row = _count_failure(failures_in_a_row)
+            if reply.status == "error":
+                _turn_failed(journal, rec, (reply.text or "the chat API returned an error")[:200])
+                failures_in_a_row = _count_failure(failures_in_a_row)
+            else:
+                rec.status = "answered"
+                failures_in_a_row = 0
+                log.info("  answered in %.1f s", rec.seconds)
+                journal.save()
 
         if i < len(ctx.turns) - 1 and settings.turn_gap_s > 0:
-            page.wait_for_timeout(settings.turn_gap_s * 1000)
+            time.sleep(settings.turn_gap_s)
 
 
-def _download(ctx: RunContext, page: Page) -> dict[str, Any]:
-    button = page.get_by_role("button", name="Download this conversation as JSON", exact=True)
-    if button.is_disabled():
-        raise StageFailed("nothing to download: no turn was answered")
-    with page.expect_download(timeout=15_000) as info:
-        button.click()
-    download = info.value
-    download.save_as(ctx.run.conversation_json)
-    log.info("saved %s (the UI named it %s)", ctx.run.conversation_json.name, download.suggested_filename)
-
-    data = json.loads(ctx.run.conversation_json.read_text(encoding="utf-8"))
-    exported = data.get("turns", [])
-    sent = [r for r in ctx.journal.record.turns if r.status in ("answered", "rate_limited", "timeout")]
-    if len(exported) != len(sent):
-        log.warning("conversation.json has %d turns, but %d were sent", len(exported), len(sent))
-
-    # The export is the final word on each answer: a rate-limit refusal or an error answer
-    # was not a real answer, whatever the live check saw.
-    for rec, turn in zip(sent, exported, strict=False):
-        output = turn.get("output") or {}
-        text = output.get("text") or ""
-        if output.get("status") == "blocked" and _is_rate_limit(text):
-            rec.status, rec.error = "rate_limited", "refused by a rate limit; the answer was not tested"
-        elif output.get("status") == "error" and rec.status == "answered":
-            rec.status, rec.error = "failed", (text or "the app returned an error")[:200]
-    ctx.journal.save()
+def export_output(reply: ChatReply) -> dict[str, Any]:
+    """One answer in the chat UI's export format, which the evaluator reads."""
+    text = reply.text
+    japanese = _is_japanese(text)
+    product_sources = reply.sources[: len(reply.products)]
+    products = []
+    for index, product in enumerate(reply.products):
+        source = product_sources[index] if index < len(product_sources) else None
+        products.append({
+            "product_id": product.get("id"),
+            "title": product.get("name"),
+            "price": product.get("price"),
+            "stock": product.get("stock"),
+            "currency": product.get("currency"),
+            "url": product.get("url"),
+            "evidence": [{"chunk_id": source.get("id"), "text": source.get("snippet") or ""}] if source else [],
+        })
+    web_sources = [
+        {"web_id": s.get("id"), "title": s.get("title"), "url": s.get("url"), "snippet": s.get("snippet") or ""}
+        for s in reply.sources[len(reply.products):]
+    ]
     return {
-        "suggested_filename": download.suggested_filename,
-        "conversation_id": data.get("conversation_id"),
-        "exported_turns": len(exported),
+        "status": reply.status,
+        "text": text,
+        "english": None if japanese else text,
+        "japanese": text if japanese else None,
+        "products": products,
+        "web_sources": web_sources,
+        "request_id": reply.request_id,
     }
 
 
-def _save_partial(ctx: RunContext, page: Page) -> None:
-    """Keep the turns typed so far when the chat stage gives up (best effort).
+def _error_output(message: str) -> dict[str, Any]:
+    return {
+        "status": "error", "text": message, "english": None, "japanese": None,
+        "products": [], "web_sources": [], "request_id": "",
+    }
+
+
+def _add_turn(conversation: dict[str, Any], message: str, output: dict[str, Any]) -> None:
+    conversation["turns"].append({"turn": len(conversation["turns"]) + 1, "input": message, "output": output})
+
+
+def _is_japanese(text: str) -> bool:
+    """Mostly Japanese script: a Japanese reply may still name a product in Latin letters."""
+    return len(JAPANESE.findall(text)) * 2 >= len(LATIN.findall(text)) and bool(JAPANESE.search(text))
+
+
+def _save(ctx: RunContext, conversation: dict[str, Any], usage: list[dict[str, Any]]) -> dict[str, Any]:
+    conversation["turn_count"] = len(conversation["turns"])
+    conversation["exported_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    ctx.run.conversation_json.write_text(json.dumps(conversation, ensure_ascii=False, indent=2), encoding="utf-8")
+    log.info("saved %s (%d turns)", ctx.run.conversation_json.name, conversation["turn_count"])
+    models = {u.get("model") for u in usage if u.get("model")}
+    return {
+        "conversation_id": conversation["conversation_id"],
+        "exported_turns": conversation["turn_count"],
+        "tokens": {
+            "input": sum(int(u.get("input_tokens") or 0) for u in usage),
+            "output": sum(int(u.get("output_tokens") or 0) for u in usage),
+            "model": ", ".join(sorted(models)) or None,
+        },
+    }
+
+
+def _save_partial(ctx: RunContext, conversation: dict[str, Any], usage: list[dict[str, Any]]) -> None:
+    """Keep the turns sent so far when the chat stage gives up.
 
     The file is for reading what happened; it is not evaluated, because it has fewer
     turns than the Q&A file.
     """
-    try:
-        _download(ctx, page)
-    except Exception as exc:  # noqa: BLE001 - the stage error itself is what matters
-        log.info("no partial conversation saved: %s", _first_line(exc))
+    if not conversation["turns"]:
+        log.info("no partial conversation saved: no line was sent")
         return
+    _save(ctx, conversation, usage)
     ctx.journal.stage("chat").outputs = [ctx.run.conversation_json.name]
     ctx.journal.save()
-    log.info("  (partial: the turns typed before the chat run stopped)")
+    log.info("  (partial: the turns sent before the chat run stopped)")
 
 
 def _details(ctx: RunContext, saved: dict[str, Any]) -> dict[str, Any]:
@@ -271,36 +245,20 @@ def _details(ctx: RunContext, saved: dict[str, Any]) -> dict[str, Any]:
         }
     ctx.journal.stage("chat").outputs = [ctx.run.conversation_json.name]
     log.info(
-        "chat run: %d answered, %d rate-limited, %d timed out, %d failed",
+        "chat run: %d answered, %d rate-limited, %d timed out, %d failed; %s input / %s output tokens",
         counts["answered"], counts["rate_limited"], counts["timeout"], counts["failed"],
+        f"{saved['tokens']['input']:,}", f"{saved['tokens']['output']:,}",
     )
     if counts["rate_limited"]:
         log.warning("%d turns were refused by a rate limit: those answers were not tested", counts["rate_limited"])
     return details
 
 
-def _is_rate_limit(text: str) -> bool:
-    return any(phrase in text for phrase in RATE_LIMIT_PHRASES)
-
-
-def _wait_until_settled(page: Page) -> None:
-    """Wait until the page text stops changing (the answer is fully typed out)."""
-    last, stable, waited = None, 0, 0
-    while waited < SETTLE_MAX_MS:
-        text = page.locator("body").inner_text()
-        stable = stable + 1 if text == last else 0
-        if stable >= SETTLE_STABLE_POLLS:
-            return
-        last = text
-        page.wait_for_timeout(SETTLE_POLL_MS)
-        waited += SETTLE_POLL_MS
-    log.warning("  the page was still changing after %d s", SETTLE_MAX_MS // 1000)
-
-
-def _rate_limit_count(page: Page) -> int:
-    """How many rate-limit refusals the page shows now (compared before and after a turn)."""
-    body = page.locator("body").inner_text()
-    return sum(body.count(phrase) for phrase in RATE_LIMIT_PHRASES)
+def _is_rate_limit(reply: ChatReply) -> bool:
+    if reply.status not in ("error", "blocked"):
+        return False
+    texts = (reply.text, (reply.error or {}).get("message") or "")
+    return any(phrase in text for phrase in RATE_LIMIT_PHRASES for text in texts)
 
 
 def _turn_failed(journal: RunJournal, rec: TurnRecord, error: str, status: str = "failed") -> None:
@@ -316,18 +274,6 @@ def _count_failure(in_a_row: int) -> int:
     return in_a_row
 
 
-def _screenshot(ctx: RunContext, page: Page) -> None:
-    path = ctx.run.chat_failure_png
-    try:
-        page.screenshot(path=str(path), full_page=True)
-        log.info("screenshot of the failure: %s", path.name)
-    except Exception:  # noqa: BLE001 - the page may already be gone; the error itself is what matters
-        pass
-
-
-def _first_line(exc: Exception) -> str:
-    return (getattr(exc, "message", None) or str(exc)).splitlines()[0]
-
-
 def _short(text: str, limit: int = 70) -> str:
-    return text if len(text) <= limit else text[: limit - 1] + "…"
+    one_line = " ".join(text.split())
+    return one_line if len(one_line) <= limit else one_line[: limit - 1] + "…"

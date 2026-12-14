@@ -242,25 +242,35 @@ def write_evaluator_conversation(source: Path, target: Path) -> Path:
 
 def _add_card_lines(output: dict[str, Any]) -> bool:
     english, japanese = output.get("english"), output.get("japanese")
-    if not isinstance(english, str) or not isinstance(japanese, str):
+    # Cart answers in the store's language only (contract v1): then only that part gets lines.
+    parts = {lang: value for lang, value in (("en", english), ("ja", japanese)) if isinstance(value, str)}
+    if not parts:
         return False
-    lines: dict[str, list[str]] = {"en": [], "ja": []}
+    first = next(iter(parts.values()))
+    lines: dict[str, list[str]] = {lang: [] for lang in parts}
     for product in output.get("products") or []:
         title = product.get("title") if isinstance(product, dict) else None
-        if not title or f"- {title}:" in english:
+        if not title or f"- {title}:" in first:
             continue
         note = product.get("note") if isinstance(product.get("note"), dict) else {}
         price, stock = product.get("price"), product.get("stock")
         for lang, labels in (("en", ("Price", "Stock")), ("ja", ("価格", "在庫"))):
+            if lang not in parts:
+                continue
             text = (note.get(lang) or "").strip()
             lines[lang].append(f"- {title}: {text}" if text else f"- {title}")
             lines[lang].append(f"  {labels[0]}: {_yen(price, lang)} / {labels[1]}: {_count(stock, lang)}")
-    if not lines["en"]:
+    if not any(lines.values()):
         return False
     full = output.get("text")
+    for lang, key in (("en", "english"), ("ja", "japanese")):
+        if lang in parts:
+            output[key] = f"{parts[lang].rstrip()}\n\n" + "\n".join(lines[lang])
+    if len(parts) == 1:
+        if full == first:
+            output["text"] = output["english" if "en" in parts else "japanese"]
+        return True
     rebuilt = full == f"English:\n{english}\n\n日本語:\n{japanese}"
-    output["english"] = f"{english.rstrip()}\n\n" + "\n".join(lines["en"])
-    output["japanese"] = f"{japanese.rstrip()}\n\n" + "\n".join(lines["ja"])
     if rebuilt:
         output["text"] = f"English:\n{output['english']}\n\n日本語:\n{output['japanese']}"
     return True

@@ -56,6 +56,11 @@ def status():
 
     health = _get_json(f"{config.chat_api_url()}/health")
     catalog = (health or {}).get("catalog") or {}
+    if health is not None and "active" not in catalog:
+        # OpenSearch: /health has no catalog state; /v1/categories answers 503 without an active catalog.
+        categories = _get_json(f"{config.chat_api_url()}/v1/categories")
+        total = (categories or {}).get("total_products") or 0
+        catalog = {"active": bool(total), "total_products": total}
     evaluator = config.evaluator_url()
     evaluator_health = _get_json(f"{evaluator}/api/health") if evaluator else None
     return jsonify({
